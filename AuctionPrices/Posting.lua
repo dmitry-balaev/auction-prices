@@ -22,14 +22,37 @@ local inFlight
 local inFlightGeneration = 0
 local unacknowledgedCreates = 0
 local chosenSlotKey
-local PostableSlots
 
 local function NotifyActivity()
   activityCallback()
 end
 
-local function SlotKey(slot)
-  return slot.bagID .. ":" .. slot.slotID .. ":" .. slot.itemLink
+local function IsInFlightSlot(slot)
+  return inFlight ~= nil and AuctionPrices.IsSameBagPosition(inFlight.slot, slot)
+end
+
+local function IsPostable(slot)
+  return not AuctionPrices.IsDoNotSell(slot.itemLink) and not IsInFlightSlot(slot)
+end
+
+local function MoveChosenSlotFirst(slots)
+  for index, slot in ipairs(slots) do
+    if AuctionPrices.BagSlotKey(slot) == chosenSlotKey then
+      table.insert(slots, 1, table.remove(slots, index))
+      return
+    end
+  end
+end
+
+local function PostableSlots()
+  local slots = {}
+  for _, slot in ipairs(AuctionPrices.SellWorth.CollectAuctionSlots()) do
+    if IsPostable(slot) then
+      table.insert(slots, slot)
+    end
+  end
+  MoveChosenSlotFirst(slots)
+  return slots
 end
 
 function AuctionPrices.Posting.ChosenAmong(slots)
@@ -37,14 +60,14 @@ function AuctionPrices.Posting.ChosenAmong(slots)
     return
   end
   for _, slot in ipairs(slots) do
-    if SlotKey(slot) == chosenSlotKey then
+    if AuctionPrices.BagSlotKey(slot) == chosenSlotKey then
       return slot
     end
   end
 end
 
 function AuctionPrices.Posting.ChooseForSale(slot)
-  chosenSlotKey = SlotKey(slot)
+  chosenSlotKey = AuctionPrices.BagSlotKey(slot)
   if postingActive and not inFlight then
     queue = PostableSlots()
   end
@@ -314,28 +337,6 @@ function AuctionPrices.Posting.PostNext()
   end
 end
 
-local function IsInFlightSlot(slot)
-  return inFlight ~= nil and inFlight.slot.bagID == slot.bagID and inFlight.slot.slotID == slot.slotID
-end
-
-PostableSlots = function()
-  local slots = {}
-  local chosenSlot
-  for _, slot in ipairs(AuctionPrices.CollectWorthAuctionSlots()) do
-    if not AuctionPrices.IsDoNotSell(slot.itemLink) and not IsInFlightSlot(slot) then
-      if SlotKey(slot) == chosenSlotKey then
-        chosenSlot = slot
-      else
-        table.insert(slots, slot)
-      end
-    end
-  end
-  if chosenSlot then
-    table.insert(slots, 1, chosenSlot)
-  end
-  return slots
-end
-
 local function RebuildQueue()
   if not postingActive then
     return
@@ -377,26 +378,24 @@ end
 AuctionPrices.AuctionHouseUILoaded.Register(HookConfirmationPopup)
 AuctionPrices.DoNotSellChanged.Register(RebuildQueue)
 
-local listener = CreateFrame("Frame")
-listener:RegisterEvent("AUCTION_HOUSE_SHOW")
-listener:RegisterEvent("AUCTION_HOUSE_CLOSED")
-listener:RegisterEvent("AUCTION_HOUSE_AUCTION_CREATED")
-listener:RegisterEvent("AUCTION_HOUSE_POST_ERROR")
-listener:RegisterEvent("BAG_UPDATE_DELAYED")
-listener:SetScript("OnEvent", function(_, event)
-  if event == "AUCTION_HOUSE_SHOW" then
-    unacknowledgedCreates = 0
-  elseif event == "AUCTION_HOUSE_CLOSED" then
-    chosenSlotKey = nil
-    AuctionPrices.Posting.Stop()
-  elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
-    OnAuctionCreated()
-  elseif event == "AUCTION_HOUSE_POST_ERROR" then
-    if inFlight then
-      AuctionPrices.Print("AUCTION_REJECTED_LOT", inFlight.slot.itemLink)
-    end
-    ReturnInFlightToQueue()
-  else
-    CompleteInFlightIfItemLeftBags()
+local function OnAuctionHouseClosed()
+  chosenSlotKey = nil
+  AuctionPrices.Posting.Stop()
+end
+
+local function OnPostError()
+  if inFlight then
+    AuctionPrices.Print("AUCTION_REJECTED_LOT", inFlight.slot.itemLink)
   end
-end)
+  ReturnInFlightToQueue()
+end
+
+AuctionPrices.ListenToEvents({
+  AUCTION_HOUSE_SHOW = function()
+    unacknowledgedCreates = 0
+  end,
+  AUCTION_HOUSE_CLOSED = OnAuctionHouseClosed,
+  AUCTION_HOUSE_AUCTION_CREATED = OnAuctionCreated,
+  AUCTION_HOUSE_POST_ERROR = OnPostError,
+  BAG_UPDATE_DELAYED = CompleteInFlightIfItemLeftBags,
+})

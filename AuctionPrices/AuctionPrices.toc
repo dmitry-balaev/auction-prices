@@ -13,8 +13,11 @@ Database.lua
 Scan.lua
 AuctionHouse.lua
 Tooltips.lua
-Config.lua
+Settings.lua
+OptionsPanel.lua
+SellWorth.lua
 Bags.lua
 Posting.lua
 BagPrices.lua
+ItemSlotList.lua
 SmartSell.lua

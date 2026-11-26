@@ -1,7 +1,4 @@
-local SLOT_SIZE = 37
 local PREVIEW_ICON_SIZE = 44
-local SLOT_GAP = 4
-local BAG_PADDING = 10
 local PAGE_LEFT = 6
 local PAGE_RIGHT = 6
 local PAGE_TOP = -32
@@ -21,12 +18,16 @@ local LEFT_TAB_OFFSET = 44
 local RIGHT_TAB_OFFSET = 8
 local LIST_BACKGROUND = "auctionhouse-background-index"
 local HINT_GRAY = 0.75
+local LIST_HINT_HEIGHT = 36
+local LOT_CAPTION_SLACK = 2
+local UNCONSTRAINED_TEXT_WIDTH = 1000
+local ITEM_HEADER_SIDE_MARGINS = 24
+local TOTAL_LABEL_WIDTH = 260
 local POST_BUTTON_TEXT_PADDING = 40
 local POST_BUTTON_HEIGHT = 22
 local TAB_PADDING = 20
 local MIN_TAB_WIDTH = 70
-local TAB_BOTTOM_OFFSET = -28
-local TAB_RIGHT_OFFSET = -20
+local TAB_ROW_OFFSET = 3
 local SMART_SELL_FRAME_KEY = "AuctionPricesSmartSell"
 
 local page
@@ -49,21 +50,28 @@ local relevantEntries = {}
 local waitingForItemData = false
 local refreshQueued = false
 
-local function SplitWorthAuctionSlots()
-  local relevant = {}
+local function ExcludedItems()
   local excluded = {}
-  local excludedPriceKeys = {}
-  local slots, slotsWaitingForItemData = AuctionPrices.CollectWorthAuctionSlots()
-  for _, slot in ipairs(slots) do
-    local priceKey = AuctionPrices.PrimaryPriceKey(slot.itemLink)
-    if not AuctionPrices.IsDoNotSell(slot.itemLink) then
-      table.insert(relevant, slot)
-    elseif not excludedPriceKeys[priceKey] then
-      excludedPriceKeys[priceKey] = true
-      table.insert(excluded, slot)
+  local priceKeys = AuctionPrices.DoNotSellPriceKeys()
+  table.sort(priceKeys)
+  for _, priceKey in ipairs(priceKeys) do
+    local itemID = tonumber(priceKey:match("^(%d+)"))
+    if itemID then
+      table.insert(excluded, { priceKey = priceKey, itemID = itemID })
     end
   end
-  return relevant, excluded, slotsWaitingForItemData
+  return excluded
+end
+
+local function SellableAuctionSlots()
+  local sellable = {}
+  local slots, slotsWaitingForItemData = AuctionPrices.SellWorth.CollectAuctionSlots()
+  for _, slot in ipairs(slots) do
+    if not AuctionPrices.IsDoNotSell(slot.itemLink) then
+      table.insert(sellable, slot)
+    end
+  end
+  return sellable, slotsWaitingForItemData
 end
 
 local function ShowPostButtonTooltip(owner)
@@ -71,9 +79,24 @@ local function ShowPostButtonTooltip(owner)
     GameTooltip:Hide()
     return
   end
-  GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-  GameTooltip:SetText(AuctionPrices.Text("POST_CURRENT_LOT"), nil, nil, nil, nil, true)
-  GameTooltip:Show()
+  AuctionPrices.ShowTextTooltip(owner, AuctionPrices.Text("POST_CURRENT_LOT"))
+end
+
+local function SetPostButtonLabel(labelKey)
+  if postButton.labelKey == labelKey then
+    return
+  end
+  postButton.labelKey = labelKey
+  postButton:SetText(AuctionPrices.Text(labelKey))
+  postButton:SetWidth(postButton:GetFontString():GetStringWidth() + POST_BUTTON_TEXT_PADDING)
+end
+
+local function CanPostNow()
+  local hasLots = AuctionPrices.Posting.IsActive() or #relevantEntries > 0
+  return page:IsShown()
+    and hasLots
+    and C_AuctionHouse.IsThrottledMessageSystemReady()
+    and not AuctionPrices.Posting.IsWaitingForServer()
 end
 
 local function UpdatePostButton()
@@ -81,125 +104,11 @@ local function UpdatePostButton()
     return
   end
   local checkingPrices = AuctionPrices.Scan.IsInProgress() or AuctionPrices.BagPrices.IsChecking()
-  local labelKey = checkingPrices and "CHECKING_PRICES" or "POST"
-  if postButton.labelKey ~= labelKey then
-    postButton.labelKey = labelKey
-    postButton:SetText(AuctionPrices.Text(labelKey))
-    postButton:SetWidth(postButton:GetFontString():GetStringWidth() + POST_BUTTON_TEXT_PADDING)
-  end
-  local hasLots = AuctionPrices.Posting.IsActive() or #relevantEntries > 0
-  postButton:SetEnabled(
-    not checkingPrices
-      and page:IsShown()
-      and hasLots
-      and C_AuctionHouse.IsThrottledMessageSystemReady()
-      and not AuctionPrices.Posting.IsWaitingForServer()
-  )
+  SetPostButtonLabel(checkingPrices and "CHECKING_PRICES" or "POST")
+  postButton:SetEnabled(not checkingPrices and CanPostNow())
   if GameTooltip:IsOwned(postButton) then
     ShowPostButtonTooltip(postButton)
   end
-end
-
-local function ScrollList(scroll, delta)
-  local offset = scroll:GetVerticalScroll() - delta * (SLOT_SIZE + SLOT_GAP)
-  scroll:SetVerticalScroll(math.min(math.max(offset, 0), scroll:GetVerticalScrollRange()))
-end
-
-local function ColumnCount(scroll)
-  return math.max(math.floor((scroll:GetWidth() + SLOT_GAP) / (SLOT_SIZE + SLOT_GAP)), 1)
-end
-
-local function OnSlotClick(button, mouseButton)
-  if button.excludedFromSale then
-    AuctionPrices.RemoveDoNotSell(button.itemLink)
-    return
-  end
-  if mouseButton == "LeftButton" then
-    AuctionPrices.Posting.ChooseForSale({ bagID = button.bagID, slotID = button.slotID, itemLink = button.itemLink })
-    return
-  end
-  AuctionPrices.AddDoNotSell(button.itemLink)
-end
-
-local function OnSlotEnter(button)
-  GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-  if button.excludedFromSale then
-    GameTooltip:SetText(AuctionPrices.Text("CLICK_RETURNS_TO_SALE"), nil, nil, nil, nil, true)
-  else
-    GameTooltip:SetText(AuctionPrices.Text("LEFT_CLICK_POSTS_ITEM"), nil, nil, nil, nil, true)
-    GameTooltip:AddLine(AuctionPrices.Text("RIGHT_CLICK_EXCLUDES_ITEM"), nil, nil, nil, true)
-  end
-  GameTooltip:Show()
-end
-
-local function CreateSlotButton(list)
-  local button = CreateFrame("ItemButton", nil, list.content)
-  button:SetSize(SLOT_SIZE, SLOT_SIZE)
-  local slotBackground = button:CreateTexture(nil, "BACKGROUND")
-  slotBackground:SetAtlas("bags-item-slot64")
-  slotBackground:SetAllPoints()
-  local currentLotGlow = button:CreateTexture(nil, "OVERLAY", nil, 7)
-  currentLotGlow:SetTexture("Interface\\Buttons\\CheckButtonHilight")
-  currentLotGlow:SetBlendMode("ADD")
-  currentLotGlow:SetAllPoints()
-  currentLotGlow:Hide()
-  button.currentLotGlow = currentLotGlow
-  button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-  button:SetScript("OnClick", OnSlotClick)
-  button:SetScript("OnEnter", OnSlotEnter)
-  button:SetScript("OnLeave", GameTooltip_Hide)
-  button:SetScript("OnMouseWheel", function(_, delta)
-    ScrollList(list.scroll, delta)
-  end)
-  table.insert(list.buttons, button)
-  return button
-end
-
-local function ShowSlotItem(button, slot, stackCount)
-  local slotKey = slot.bagID .. ":" .. slot.slotID .. ":" .. slot.itemLink
-  if button.slotKey ~= slotKey then
-    button.slotKey = slotKey
-    button:SetItemLocation(ItemLocation:CreateFromBagAndSlot(slot.bagID, slot.slotID))
-  end
-  button.bagID = slot.bagID
-  button.slotID = slot.slotID
-  button.itemLink = slot.itemLink
-  button:SetItemButtonCount(stackCount)
-end
-
-local function PlaceSlotButton(list, button, index, columns)
-  local column = (index - 1) % columns
-  local row = math.floor((index - 1) / columns)
-  button.excludedFromSale = list.excludedFromSale
-  button:ClearAllPoints()
-  button:SetPoint("TOPLEFT", list.content, "TOPLEFT", column * (SLOT_SIZE + SLOT_GAP), -row * (SLOT_SIZE + SLOT_GAP))
-  button:Show()
-end
-
-local function HideSpareButtons(list, usedCount)
-  for index = usedCount + 1, #list.buttons do
-    local button = list.buttons[index]
-    button.slotKey = nil
-    button:Hide()
-  end
-end
-
-local function ResizeListContent(list, entryCount, columns)
-  local rows = math.ceil(entryCount / columns)
-  local height = math.max(rows * SLOT_SIZE + (rows - 1) * SLOT_GAP, 1)
-  list.content:SetSize(math.max(list.scroll:GetWidth(), 1), height)
-  list.scroll:SetVerticalScroll(math.min(list.scroll:GetVerticalScroll(), list.scroll:GetVerticalScrollRange()))
-end
-
-local function ShowEntries(list, slots)
-  local columns = ColumnCount(list.scroll)
-  for index, slot in ipairs(slots) do
-    local button = list.buttons[index] or CreateSlotButton(list)
-    ShowSlotItem(button, slot, list.excludedFromSale and 0 or slot.stackCount)
-    PlaceSlotButton(list, button, index, columns)
-  end
-  HideSpareButtons(list, #slots)
-  ResizeListContent(list, #slots, columns)
 end
 
 local function FitLotCaption()
@@ -208,9 +117,10 @@ local function FitLotCaption()
     previewLotLabel:SetText(line)
     widestLine = math.max(widestLine, previewLotLabel:GetStringWidth())
   end
+  local captionWidth = widestLine + LOT_CAPTION_SLACK
   previewLotLabel:SetText(AuctionPrices.Text("LOT_BEING_POSTED"))
-  previewLotLabel:SetWidth(widestLine + 2)
-  return widestLine + 2
+  previewLotLabel:SetWidth(captionWidth)
+  return captionWidth
 end
 
 local function FitItemHeaderContent()
@@ -219,10 +129,10 @@ local function FitItemHeaderContent()
     return
   end
   local lotCaptionWidth = FitLotCaption()
-  previewName:SetWidth(1000)
+  previewName:SetWidth(UNCONSTRAINED_TEXT_WIDTH)
   local priceWidth = previewPrice:GetStringWidth() + PREVIEW_PRICE_GAP + previewDeposit:GetStringWidth()
   local leadWidth = lotCaptionWidth + PREVIEW_TEXT_GAP
-  local maxTextWidth = headerWidth - 24 - leadWidth - PREVIEW_ICON_SIZE - PREVIEW_TEXT_GAP
+  local maxTextWidth = headerWidth - ITEM_HEADER_SIDE_MARGINS - leadWidth - PREVIEW_ICON_SIZE - PREVIEW_TEXT_GAP
   local textWidth = math.min(math.max(previewName:GetStringWidth(), priceWidth), maxTextWidth)
   previewName:SetWidth(math.max(textWidth, 1))
   headerContent:SetWidth(leadWidth + PREVIEW_ICON_SIZE + PREVIEW_TEXT_GAP + textWidth)
@@ -273,21 +183,11 @@ local function ShowUnknownLot()
   previewDeposit:SetText(AuctionPrices.Text("DEPOSIT", AuctionPrices.Text("UNKNOWN")))
 end
 
-local function HighlightCurrentLot(slot)
-  for _, button in ipairs(relevantList.buttons) do
-    local isCurrentLot = slot ~= nil
-      and button:IsShown()
-      and button.bagID == slot.bagID
-      and button.slotID == slot.slotID
-    button.currentLotGlow:SetShown(isCurrentLot)
-  end
-end
-
 local function RefreshPreview()
   local slot = AuctionPrices.Posting.GetCurrentSlot()
     or AuctionPrices.Posting.ChosenAmong(relevantEntries)
     or relevantEntries[1]
-  HighlightCurrentLot(slot)
+  AuctionPrices.ItemSlotList.Highlight(relevantList, slot)
   previewIcon.bagID = slot and slot.bagID
   previewIcon.slotID = slot and slot.slotID
   local lot = slot and AuctionPrices.Posting.DescribeLot(slot)
@@ -312,12 +212,12 @@ local function RefreshLists()
   if not page or not page:IsShown() then
     return
   end
-  local relevant, excluded
-  relevant, excluded, waitingForItemData = SplitWorthAuctionSlots()
+  local relevant
+  relevant, waitingForItemData = SellableAuctionSlots()
   relevantEntries = relevant
   relevantTotalLabel:SetText(AuctionPrices.Text("TOTAL_SALE_VALUE", AuctionPrices.FormatMoney(TotalStackValue(relevant))))
-  ShowEntries(relevantList, relevant)
-  ShowEntries(excludedList, excluded)
+  AuctionPrices.ItemSlotList.Show(relevantList, relevant)
+  AuctionPrices.ItemSlotList.Show(excludedList, ExcludedItems())
   UpdatePostButton()
   RefreshPreview()
 end
@@ -408,7 +308,7 @@ local function CreateDurationDropdown(preview)
 
   relevantTotalLabel = preview:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   relevantTotalLabel:SetPoint("TOP", previewDuration, "BOTTOM", DURATION_DROPDOWN_OVERFLOW / 2, -TOTAL_BELOW_DURATION)
-  relevantTotalLabel:SetWidth(260)
+  relevantTotalLabel:SetWidth(TOTAL_LABEL_WIDTH)
   relevantTotalLabel:SetJustifyH("CENTER")
   relevantTotalLabel:SetWordWrap(false)
   relevantTotalLabel:SetText(AuctionPrices.Text("TOTAL_SALE_VALUE", AuctionPrices.FormatMoney(0)))
@@ -430,9 +330,7 @@ local function CreatePreview(parent)
   preview:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
   preview:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
   preview:SetHeight(PREVIEW_HEIGHT)
-  function preview:OnDurationUpdated()
-    RefreshPreview()
-  end
+  preview.OnDurationUpdated = RefreshPreview
 
   CreateItemHeader(preview)
   CreateDurationDropdown(preview)
@@ -446,19 +344,6 @@ local function CreateSectionTab(parent, inset, titleKey, anchorPoint, offsetX)
   tab:SetPoint("TOPLEFT", parent:GetParent(), anchorPoint, offsetX, SECTION_TAB_TOP)
   tab:SetFrameLevel(inset:GetFrameLevel() + 5)
   PanelTemplates_SelectTab(tab)
-end
-
-local function CreateItemScroll(inset, bottomInset, excludedFromSale)
-  local list = { buttons = {}, excludedFromSale = excludedFromSale }
-  list.scroll = CreateFrame("ScrollFrame", nil, inset)
-  list.scroll:SetPoint("TOPLEFT", inset, "TOPLEFT", BAG_PADDING, -BAG_PADDING)
-  list.scroll:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -BAG_PADDING, BAG_PADDING + bottomInset)
-  list.scroll:EnableMouseWheel(true)
-  list.scroll:SetScript("OnMouseWheel", ScrollList)
-  list.content = CreateFrame("Frame", nil, list.scroll)
-  list.content:SetSize(1, 1)
-  list.scroll:SetScrollChild(list.content)
-  return list
 end
 
 local function CreateListHint(inset, textKey)
@@ -477,7 +362,7 @@ local function CreateRelevantList(parent)
   inset:SetPoint("BOTTOMRIGHT", parent, "BOTTOM", 0, PREVIEW_BOTTOM_SPACE)
   CreateSectionTab(parent, inset, "PROFITABLE_QUEUE", "TOPLEFT", PAGE_LEFT + LEFT_TAB_OFFSET)
   CreateListHint(inset, "MORE_PROFITABLE_ON_AUCTION")
-  relevantList = CreateItemScroll(inset, 36, false)
+  relevantList = AuctionPrices.ItemSlotList.Create(inset, LIST_HINT_HEIGHT, false)
 end
 
 local function CreateExcludedList(parent)
@@ -486,7 +371,7 @@ local function CreateExcludedList(parent)
   inset:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, PREVIEW_BOTTOM_SPACE)
   CreateSectionTab(parent, inset, "NOT_FOR_SALE", "TOP", RIGHT_TAB_OFFSET)
   CreateListHint(inset, "EXCLUDED_FROM_POSTING")
-  excludedList = CreateItemScroll(inset, 36, true)
+  excludedList = AuctionPrices.ItemSlotList.Create(inset, LIST_HINT_HEIGHT, true)
 end
 
 local function OnPostButtonClicked()
@@ -500,8 +385,8 @@ end
 local function CreatePostButton()
   postButton = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
   postButton:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", -6, 6)
-  postButton:SetText(AuctionPrices.Text("POST"))
-  postButton:SetSize(postButton:GetFontString():GetStringWidth() + POST_BUTTON_TEXT_PADDING, POST_BUTTON_HEIGHT)
+  postButton:SetHeight(POST_BUTTON_HEIGHT)
+  SetPostButtonLabel("POST")
   postButton:SetScript("OnClick", OnPostButtonClicked)
   postButton:SetScript("OnEnter", ShowPostButtonTooltip)
   postButton:SetScript("OnLeave", GameTooltip_Hide)
@@ -533,9 +418,22 @@ local function ApplySmartSellEnabled()
   if not smartSellTab then
     return
   end
+  if enabled then
+    PanelTemplates_TabResize(smartSellTab, TAB_PADDING, nil, MIN_TAB_WIDTH)
+  else
+    smartSellTab:SetWidth(1)
+  end
   smartSellTab:SetShown(enabled)
   if not enabled and AuctionHouseFrame:GetDisplayMode() == smartSellMode then
     AuctionHouseFrame:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
+  end
+end
+
+local function SmartSellTabIndex()
+  for index, tab in ipairs(AuctionHouseFrame.Tabs) do
+    if tab == smartSellTab then
+      return index
+    end
   end
 end
 
@@ -547,12 +445,19 @@ local function CreateTab()
   smartSellTab:SetText(AuctionPrices.Text("SMART_SELL"))
   smartSellTab.displayMode = smartSellMode
   PanelTemplates_TabResize(smartSellTab, TAB_PADDING, nil, MIN_TAB_WIDTH)
+  local tabIndex = SmartSellTabIndex()
+  if not tabIndex then
+    table.insert(AuctionHouseFrame.Tabs, smartSellTab)
+    tabIndex = #AuctionHouseFrame.Tabs
+  end
+  local previousTab = AuctionHouseFrame.Tabs[tabIndex - 1]
   smartSellTab:ClearAllPoints()
-  smartSellTab:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", TAB_RIGHT_OFFSET, TAB_BOTTOM_OFFSET)
+  smartSellTab:SetPoint("TOPLEFT", previousTab, "TOPRIGHT", TAB_ROW_OFFSET, 0)
   smartSellTab:SetFrameLevel(AuctionHouseFrame.BuyTab:GetFrameLevel())
 
-  AuctionHouseFrame.numTabs = #AuctionHouseFrame.Tabs
-  AuctionHouseFrame.tabsForDisplayMode[smartSellMode] = AuctionHouseFrame.numTabs
+  AuctionHouseFrame.numTabs = tabIndex
+  AuctionHouseFrame.tabsForDisplayMode[smartSellMode] = tabIndex
+  PanelTemplates_SetNumTabs(AuctionHouseFrame, tabIndex)
   PanelTemplates_UpdateTabs(AuctionHouseFrame)
   ApplySmartSellEnabled()
 
@@ -568,21 +473,21 @@ AuctionPrices.AuctionHouseUILoaded.Register(function()
   CreateTab()
 end)
 
-local smartSellListener = CreateFrame("Frame")
-smartSellListener:RegisterEvent("AUCTION_HOUSE_CLOSED")
-smartSellListener:RegisterEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_SENT")
-smartSellListener:RegisterEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
-smartSellListener:RegisterEvent("BAG_UPDATE_DELAYED")
-smartSellListener:RegisterEvent("ITEM_DATA_LOAD_RESULT")
-smartSellListener:SetScript("OnEvent", function(_, event)
-  if event == "AUCTION_HOUSE_CLOSED" then
-    relevantEntries = {}
-  elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT" or event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
-    UpdatePostButton()
-  elseif event == "BAG_UPDATE_DELAYED" or (event == "ITEM_DATA_LOAD_RESULT" and waitingForItemData) then
+local function RefreshListsIfWaitingForItemData()
+  if waitingForItemData then
     QueueRefreshLists()
   end
-end)
+end
+
+AuctionPrices.ListenToEvents({
+  AUCTION_HOUSE_CLOSED = function()
+    relevantEntries = {}
+  end,
+  AUCTION_HOUSE_THROTTLED_MESSAGE_SENT = UpdatePostButton,
+  AUCTION_HOUSE_THROTTLED_SYSTEM_READY = UpdatePostButton,
+  BAG_UPDATE_DELAYED = QueueRefreshLists,
+  ITEM_DATA_LOAD_RESULT = RefreshListsIfWaitingForItemData,
+})
 
 AuctionPrices.Posting.SetActivityCallback(RefreshLists)
 AuctionPrices.PriceCheckChanged.Register(UpdatePostButton)

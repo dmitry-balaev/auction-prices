@@ -21,17 +21,17 @@ local notedPriceCheck = false
 local QueryNext
 local ScheduleStart
 
+function AuctionPrices.BagPrices.IsChecking()
+  return startScheduled or queue ~= nil or batch ~= nil or waitingForItemData
+end
+
 local function NotifyIfPriceCheckChanged()
-  local checkingPrices = startScheduled or queue ~= nil or batch ~= nil or waitingForItemData
+  local checkingPrices = AuctionPrices.BagPrices.IsChecking()
   if checkingPrices == notedPriceCheck then
     return
   end
   notedPriceCheck = checkingPrices
   AuctionPrices.PriceCheckChanged.Notify()
-end
-
-function AuctionPrices.BagPrices.IsChecking()
-  return startScheduled or queue ~= nil or batch ~= nil or waitingForItemData
 end
 
 local function PriceQueryBlocked()
@@ -80,7 +80,7 @@ local function RetryStartForMissingItemData()
   return true
 end
 
-local function SendNextSearch()
+local function TakeNextSearchKeys()
   local itemLinksByKey = {}
   local itemKeys = {}
   while queue[1] and #itemKeys < BATCH_LIMIT do
@@ -91,21 +91,11 @@ local function SendNextSearch()
       table.insert(itemKeys, itemKey)
     end
   end
-  if not itemKeys[1] then
-    QueryNext()
-    NotifyIfPriceCheckChanged()
-    return
-  end
+  return itemKeys, itemLinksByKey
+end
 
-  local sentBatch = {
-    itemLinksByKey = itemLinksByKey,
-    changedAt = GetTime(),
-    waitingToSettle = false,
-  }
+local function AbandonSearchAfterTimeout(sentBatch)
   local generation = queryGeneration
-  batch = sentBatch
-  NotifyIfPriceCheckChanged()
-  C_AuctionHouse.SearchForItemKeys(itemKeys, PRICE_SORTS)
   C_Timer.After(RESULT_TIMEOUT_SECONDS, function()
     if generation ~= queryGeneration or batch ~= sentBatch then
       return
@@ -113,6 +103,24 @@ local function SendNextSearch()
     batch = nil
     QueryNext()
   end)
+end
+
+local function SendNextSearch()
+  local itemKeys, itemLinksByKey = TakeNextSearchKeys()
+  if not itemKeys[1] then
+    QueryNext()
+    NotifyIfPriceCheckChanged()
+    return
+  end
+
+  batch = {
+    itemLinksByKey = itemLinksByKey,
+    changedAt = GetTime(),
+    waitingToSettle = false,
+  }
+  NotifyIfPriceCheckChanged()
+  AbandonSearchAfterTimeout(batch)
+  C_AuctionHouse.SearchForItemKeys(itemKeys, PRICE_SORTS)
 end
 
 QueryNext = function()
@@ -251,29 +259,29 @@ ScheduleStart = function()
   end)
 end
 
-local listener = CreateFrame("Frame")
-listener:RegisterEvent("AUCTION_HOUSE_SHOW")
-listener:RegisterEvent("AUCTION_HOUSE_CLOSED")
-listener:RegisterEvent("BAG_UPDATE_DELAYED")
-listener:RegisterEvent("ITEM_DATA_LOAD_RESULT")
-listener:RegisterEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
-listener:RegisterEvent("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
-listener:RegisterEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
-listener:SetScript("OnEvent", function(_, event)
-  if event == "AUCTION_HOUSE_SHOW" then
-    startAttempts = 0
+local function OnAuctionHouseShow()
+  startAttempts = 0
+  ScheduleStart()
+end
+
+local function RetryIfWaitingForItemData()
+  if waitingForItemData then
     ScheduleStart()
-  elseif event == "AUCTION_HOUSE_CLOSED" then
-    AuctionPrices.BagPrices.Stop()
-  elseif event == "BAG_UPDATE_DELAYED" or event == "ITEM_DATA_LOAD_RESULT" then
-    if waitingForItemData then
-      ScheduleStart()
-    end
-  elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
-    if queue and not batch then
-      QueryNext()
-    end
-  else
-    OnBrowseResultsChanged()
   end
-end)
+end
+
+local function OnThrottledSystemReady()
+  if queue and not batch then
+    QueryNext()
+  end
+end
+
+AuctionPrices.ListenToEvents({
+  AUCTION_HOUSE_SHOW = OnAuctionHouseShow,
+  AUCTION_HOUSE_CLOSED = AuctionPrices.BagPrices.Stop,
+  BAG_UPDATE_DELAYED = RetryIfWaitingForItemData,
+  ITEM_DATA_LOAD_RESULT = RetryIfWaitingForItemData,
+  AUCTION_HOUSE_BROWSE_RESULTS_UPDATED = OnBrowseResultsChanged,
+  AUCTION_HOUSE_BROWSE_RESULTS_ADDED = OnBrowseResultsChanged,
+  AUCTION_HOUSE_THROTTLED_SYSTEM_READY = OnThrottledSystemReady,
+})

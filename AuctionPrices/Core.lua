@@ -14,10 +14,6 @@ function AuctionPrices.Print(textKey, ...)
   print(CHAT_PREFIX .. AuctionPrices.Text(textKey, ...))
 end
 
-local function PrintReminder(textKey)
-  AuctionPrices.Print(textKey)
-end
-
 function AuctionPrices.CountKeys(keyedTable)
   local keyCount = 0
   for _ in pairs(keyedTable) do
@@ -43,6 +39,22 @@ function AuctionPrices.CreateNotifier()
   return notifier
 end
 
+function AuctionPrices.ListenToEvents(handlersByEvent)
+  local listener = CreateFrame("Frame")
+  for eventName in pairs(handlersByEvent) do
+    listener:RegisterEvent(eventName)
+  end
+  listener:SetScript("OnEvent", function(_, eventName, ...)
+    handlersByEvent[eventName](...)
+  end)
+end
+
+function AuctionPrices.ShowTextTooltip(owner, text, red, green, blue)
+  GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+  GameTooltip:SetText(text, red, green, blue, nil, true)
+  GameTooltip:Show()
+end
+
 AuctionPrices.AuctionHouseUILoaded = AuctionPrices.CreateNotifier()
 AuctionPrices.PriceCheckChanged = AuctionPrices.CreateNotifier()
 
@@ -56,6 +68,14 @@ function AuctionPrices.EachCarriedBagSlot(visitSlot)
       visitSlot(bagID, slotID)
     end
   end
+end
+
+function AuctionPrices.BagSlotKey(slot)
+  return slot.bagID .. ":" .. slot.slotID .. ":" .. slot.itemLink
+end
+
+function AuctionPrices.IsSameBagPosition(slot, otherSlot)
+  return slot.bagID == otherSlot.bagID and slot.slotID == otherSlot.slotID
 end
 
 function AuctionPrices.ItemLinkIsSoulbound(itemLink)
@@ -82,9 +102,9 @@ end
 
 function AuctionPrices.FormatMoney(copperAmount)
   copperAmount = math.floor(copperAmount)
-  local copper = copperAmount % 100
-  local silver = math.floor(copperAmount / 100) % 100
-  local gold = math.floor(copperAmount / 10000)
+  local copper = copperAmount % COPPER_PER_SILVER
+  local silver = math.floor(copperAmount / COPPER_PER_SILVER) % SILVER_PER_GOLD
+  local gold = math.floor(copperAmount / COPPER_PER_GOLD)
   local showSilver = gold > 0 or silver > 0
   local moneyParts = { FormatCoinAmount(copper, COPPER_ICON, showSilver) }
 
@@ -100,24 +120,15 @@ end
 local function RemindAboutScan()
   local lastScanTime = AuctionPrices.GetRealmPriceDatabase().lastScan
   if not lastScanTime or AuctionPrices.CountStoredPrices() == 0 then
-    PrintReminder("PRICE_DATABASE_MISSING")
+    AuctionPrices.Print("PRICE_DATABASE_MISSING")
     return
   end
   if time() - lastScanTime > STALE_SCAN_SECONDS then
-    PrintReminder("PRICES_ARE_STALE")
+    AuctionPrices.Print("PRICES_ARE_STALE")
   end
 end
 
-local startupListener = CreateFrame("Frame")
-startupListener:RegisterEvent("ADDON_LOADED")
-startupListener:RegisterEvent("PLAYER_LOGIN")
-startupListener:SetScript("OnEvent", function(_, event, addonName)
-  if event == "PLAYER_LOGIN" then
-    AuctionPrices.Tooltips.InstallHooks()
-    AuctionPrices.Bags.Install()
-    RemindAboutScan()
-    return
-  end
+local function OnAddonLoaded(addonName)
   if addonName ~= "AuctionPrices" then
     return
   end
@@ -125,4 +136,15 @@ startupListener:SetScript("OnEvent", function(_, event, addonName)
   AuctionPrices.InitializeSettings()
   AuctionPrices.SetupOptionsPanel()
   EventUtil.ContinueOnAddOnLoaded("Blizzard_AuctionHouseUI", AuctionPrices.AuctionHouseUILoaded.Notify)
-end)
+end
+
+local function OnPlayerLogin()
+  AuctionPrices.Tooltips.InstallHooks()
+  AuctionPrices.Bags.Install()
+  RemindAboutScan()
+end
+
+AuctionPrices.ListenToEvents({
+  ADDON_LOADED = OnAddonLoaded,
+  PLAYER_LOGIN = OnPlayerLogin,
+})

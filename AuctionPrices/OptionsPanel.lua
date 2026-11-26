@@ -1,27 +1,18 @@
-local SELL_WORTH_PERCENT_MIN = 10
-local SELL_WORTH_PERCENT_MAX = 200
-local SELL_WORTH_PERCENT_STEP = 10
-
-AuctionPrices.SellWorthMarks = {
-  Auction = "auction",
-  Vendor = "vendor",
-  Both = "both",
-}
-
-local SELL_WORTH_DEFAULTS = {
-  enabled = false,
-  percent = 50,
-  mark = AuctionPrices.SellWorthMarks.Auction,
-}
-
-local SMART_SELL_DEFAULTS = {
-  enabled = false,
-}
+local MIN_PROFIT_MAX_DIGITS = 5
+local MIN_PROFIT_INPUT_WIDTH = 60
+local CURRENCY_DROPDOWN_WIDTH = 40
+local CURRENCY_ICON_SIZE = 14
 
 local MARK_OPTIONS = {
   { mark = AuctionPrices.SellWorthMarks.Auction, textKey = "MARK_PROFITABLE_WITH_ICON" },
   { mark = AuctionPrices.SellWorthMarks.Vendor, textKey = "DIM_UNPROFITABLE" },
   { mark = AuctionPrices.SellWorthMarks.Both, textKey = "MARK_BOTH_WAYS" },
+}
+
+local CURRENCY_OPTIONS = {
+  { currency = AuctionPrices.Currencies.Copper, icon = "Interface\\MoneyFrame\\UI-CopperIcon" },
+  { currency = AuctionPrices.Currencies.Silver, icon = "Interface\\MoneyFrame\\UI-SilverIcon" },
+  { currency = AuctionPrices.Currencies.Gold, icon = "Interface\\MoneyFrame\\UI-GoldIcon" },
 }
 
 local PANEL_WIDTH = 560
@@ -34,33 +25,8 @@ local ACTION_BUTTON_HEIGHT = 22
 
 local ENABLED_LABEL_FONT = "GameFontNormal"
 local DISABLED_LABEL_FONT = "GameFontDisable"
-local ENABLED_SLIDER_FONT = "GameFontHighlightSmall"
-local DISABLED_SLIDER_FONT = "GameFontDisableSmall"
-
-AuctionPrices.SmartSellEnabledChanged = AuctionPrices.CreateNotifier()
-
-local function FillMissingSettings(groupName, defaults)
-  local settings = AUCTION_PRICES_DB.settings[groupName] or {}
-  AUCTION_PRICES_DB.settings[groupName] = settings
-  for key, defaultValue in pairs(defaults) do
-    if settings[key] == nil then
-      settings[key] = defaultValue
-    end
-  end
-end
-
-function AuctionPrices.InitializeSettings()
-  FillMissingSettings("sellWorth", SELL_WORTH_DEFAULTS)
-  FillMissingSettings("smartSell", SMART_SELL_DEFAULTS)
-end
-
-function AuctionPrices.GetSellWorthSettings()
-  return AUCTION_PRICES_DB.settings.sellWorth
-end
-
-function AuctionPrices.GetSmartSellSettings()
-  return AUCTION_PRICES_DB.settings.smartSell
-end
+local ENABLED_INPUT_FONT = "ChatFontNormal"
+local DISABLED_INPUT_FONT = "GameFontDisable"
 
 local lastScanLabel
 local priceCountLabel
@@ -71,12 +37,9 @@ local smartSellCheckbox
 local sellWorthCheckbox
 local markLabel
 local markDropdown
-local thresholdLabel
-local thresholdSlider
-
-local function SnapPercent(value)
-  return math.floor(value / SELL_WORTH_PERCENT_STEP + 0.5) * SELL_WORTH_PERCENT_STEP
-end
+local minProfitLabel
+local minProfitInput
+local currencyDropdown
 
 local function LastScanText()
   local lastScanTime = AuctionPrices.GetRealmPriceDatabase().lastScan
@@ -94,20 +57,37 @@ local function MarkOptionText(mark)
   end
 end
 
+local function CurrencyIconText(option)
+  return ("|T%s:%d:%d|t"):format(option.icon, CURRENCY_ICON_SIZE, CURRENCY_ICON_SIZE)
+end
+
+local function CurrencyOptionText(currency)
+  for _, option in ipairs(CURRENCY_OPTIONS) do
+    if option.currency == currency then
+      return CurrencyIconText(option)
+    end
+  end
+end
+
+local function SetDropdownEnabled(dropdown, enabled)
+  if enabled then
+    UIDropDownMenu_EnableDropDown(dropdown)
+  else
+    UIDropDownMenu_DisableDropDown(dropdown)
+  end
+end
+
 local function SetSellWorthControlsEnabled(enabled)
   local labelFont = enabled and ENABLED_LABEL_FONT or DISABLED_LABEL_FONT
-  local sliderFont = enabled and ENABLED_SLIDER_FONT or DISABLED_SLIDER_FONT
   markLabel:SetFontObject(labelFont)
-  thresholdLabel:SetFontObject(labelFont)
-  thresholdSlider.Low:SetFontObject(sliderFont)
-  thresholdSlider.High:SetFontObject(sliderFont)
-  if enabled then
-    UIDropDownMenu_EnableDropDown(markDropdown)
-    thresholdSlider:Enable()
-  else
-    UIDropDownMenu_DisableDropDown(markDropdown)
-    thresholdSlider:Disable()
+  minProfitLabel:SetFontObject(labelFont)
+  minProfitInput:SetFontObject(enabled and ENABLED_INPUT_FONT or DISABLED_INPUT_FONT)
+  minProfitInput:SetEnabled(enabled)
+  if not enabled then
+    minProfitInput:ClearFocus()
   end
+  SetDropdownEnabled(markDropdown, enabled)
+  SetDropdownEnabled(currencyDropdown, enabled)
 end
 
 local function RefreshDatabaseSection()
@@ -121,8 +101,8 @@ local function RefreshSellWorthSection()
   local sellWorthSettings = AuctionPrices.GetSellWorthSettings()
   sellWorthCheckbox:SetChecked(sellWorthSettings.enabled)
   UIDropDownMenu_SetText(markDropdown, MarkOptionText(sellWorthSettings.mark))
-  thresholdSlider:SetValue(sellWorthSettings.percent)
-  thresholdLabel:SetText(AuctionPrices.Text("DIFFERENCE_THRESHOLD", sellWorthSettings.percent))
+  minProfitInput:SetNumber(sellWorthSettings.minProfit)
+  UIDropDownMenu_SetText(currencyDropdown, CurrencyOptionText(sellWorthSettings.minProfitCurrency))
   SetSellWorthControlsEnabled(sellWorthSettings.enabled)
 end
 
@@ -139,35 +119,16 @@ local function RefreshOptionsPanel()
   RefreshSmartSellSection()
 end
 
-local function ChangeSellWorthSetting(key, value)
-  AuctionPrices.GetSellWorthSettings()[key] = value
-  RefreshSellWorthSection()
-  AuctionPrices.RefreshBagIcons()
-end
-
-local function ResetSettings()
-  for key, defaultValue in pairs(SELL_WORTH_DEFAULTS) do
-    AuctionPrices.GetSellWorthSettings()[key] = defaultValue
-  end
-  for key, defaultValue in pairs(SMART_SELL_DEFAULTS) do
-    AuctionPrices.GetSmartSellSettings()[key] = defaultValue
-  end
-  RefreshOptionsPanel()
-  AuctionPrices.RefreshBagIcons()
-  AuctionPrices.SmartSellEnabledChanged.Notify()
-end
-
 local function OnSmartSellCheckboxClicked(checkbox)
-  AuctionPrices.GetSmartSellSettings().enabled = checkbox:GetChecked()
-  AuctionPrices.SmartSellEnabledChanged.Notify()
+  AuctionPrices.SetSmartSellEnabled(checkbox:GetChecked())
 end
 
 local function OnSellWorthCheckboxClicked(checkbox)
-  ChangeSellWorthSetting("enabled", checkbox:GetChecked())
+  AuctionPrices.ChangeSellWorthSetting("enabled", checkbox:GetChecked())
 end
 
 local function OnMarkSelected(_, mark)
-  ChangeSellWorthSetting("mark", mark)
+  AuctionPrices.ChangeSellWorthSetting("mark", mark)
 end
 
 local function InitializeMarkDropdown()
@@ -182,15 +143,34 @@ local function InitializeMarkDropdown()
   end
 end
 
-local function OnThresholdChanged(slider, value)
-  local percent = SnapPercent(value)
-  if percent ~= value then
-    slider:SetValue(percent)
-    return
+local function OnCurrencySelected(_, currency)
+  AuctionPrices.ChangeSellWorthSetting("minProfitCurrency", currency)
+end
+
+local function InitializeCurrencyDropdown()
+  local selectedCurrency = AuctionPrices.GetSellWorthSettings().minProfitCurrency
+  for _, option in ipairs(CURRENCY_OPTIONS) do
+    local optionInfo = UIDropDownMenu_CreateInfo()
+    optionInfo.text = CurrencyIconText(option)
+    optionInfo.arg1 = option.currency
+    optionInfo.checked = selectedCurrency == option.currency
+    optionInfo.func = OnCurrencySelected
+    UIDropDownMenu_AddButton(optionInfo)
   end
-  if AuctionPrices.GetSellWorthSettings().percent ~= percent then
-    ChangeSellWorthSetting("percent", percent)
+end
+
+local function SaveMinProfitInput(input)
+  local minProfit = input:GetNumber()
+  if AuctionPrices.GetSellWorthSettings().minProfit ~= minProfit then
+    AuctionPrices.ChangeSellWorthSetting("minProfit", minProfit)
+  else
+    input:SetNumber(minProfit)
   end
+end
+
+local function OnMinProfitEscapePressed(input)
+  input:SetNumber(AuctionPrices.GetSellWorthSettings().minProfit)
+  input:ClearFocus()
 end
 
 local function CreateText(parent, font, text)
@@ -236,7 +216,7 @@ local function CreateHeader(parent)
   defaultsButton:SetPoint("TOPRIGHT", -PANEL_PADDING, -10)
   defaultsButton:SetSize(140, 24)
   defaultsButton:SetText(AuctionPrices.Text("DEFAULTS"))
-  defaultsButton:SetScript("OnClick", ResetSettings)
+  defaultsButton:SetScript("OnClick", AuctionPrices.ResetSettings)
 
   local divider = parent:CreateTexture(nil, "ARTWORK")
   divider:SetColorTexture(0.85, 0.7, 0.35, 0.85)
@@ -260,18 +240,25 @@ local function CreateDatabaseSection(parent)
   clearDatabaseButton:SetPoint("TOPLEFT", priceCountLabel, "BOTTOMLEFT", 0, -12)
 end
 
-local function CreateThresholdSlider(parent)
-  local slider = CreateFrame("Slider", nil, parent, "OptionsSliderTemplate")
-  slider:SetPoint("LEFT", thresholdLabel, "LEFT", CONTROL_COLUMN_OFFSET, 0)
-  slider:SetWidth(200)
-  slider:SetMinMaxValues(SELL_WORTH_PERCENT_MIN, SELL_WORTH_PERCENT_MAX)
-  slider:SetValueStep(SELL_WORTH_PERCENT_STEP)
-  slider:SetObeyStepOnDrag(true)
-  slider.Text:Hide()
-  slider.Low:SetText(SELL_WORTH_PERCENT_MIN .. "%")
-  slider.High:SetText(SELL_WORTH_PERCENT_MAX .. "%")
-  slider:SetScript("OnValueChanged", OnThresholdChanged)
-  return slider
+local function CreateMinProfitInput(parent)
+  local input = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+  input:SetPoint("LEFT", minProfitLabel, "LEFT", CONTROL_COLUMN_OFFSET + 6, 0)
+  input:SetSize(MIN_PROFIT_INPUT_WIDTH, 20)
+  input:SetAutoFocus(false)
+  input:SetNumeric(true)
+  input:SetMaxLetters(MIN_PROFIT_MAX_DIGITS)
+  input:SetScript("OnEnterPressed", EditBox_ClearFocus)
+  input:SetScript("OnEscapePressed", OnMinProfitEscapePressed)
+  input:SetScript("OnEditFocusLost", SaveMinProfitInput)
+  return input
+end
+
+local function CreateCurrencyDropdown(parent)
+  local dropdown = CreateFrame("Frame", "AuctionPricesCurrencyDropdown", parent, "UIDropDownMenuTemplate")
+  dropdown:SetPoint("LEFT", minProfitInput, "RIGHT", -8, -2)
+  UIDropDownMenu_SetWidth(dropdown, CURRENCY_DROPDOWN_WIDTH)
+  UIDropDownMenu_Initialize(dropdown, InitializeCurrencyDropdown)
+  return dropdown
 end
 
 local function CreateSellWorthSection(parent)
@@ -291,14 +278,15 @@ local function CreateSellWorthSection(parent)
   UIDropDownMenu_SetWidth(markDropdown, 180)
   UIDropDownMenu_Initialize(markDropdown, InitializeMarkDropdown)
 
-  thresholdLabel = CreateText(parent, ENABLED_LABEL_FONT)
-  thresholdLabel:SetPoint("TOPLEFT", markLabel, "BOTTOMLEFT", 0, -24)
-  thresholdSlider = CreateThresholdSlider(parent)
+  minProfitLabel = CreateText(parent, ENABLED_LABEL_FONT, AuctionPrices.Text("MIN_PROFIT"))
+  minProfitLabel:SetPoint("TOPLEFT", markLabel, "BOTTOMLEFT", 0, -24)
+  minProfitInput = CreateMinProfitInput(parent)
+  currencyDropdown = CreateCurrencyDropdown(parent)
 end
 
 local function CreateSmartSellSection(parent)
   local smartSellHeader = CreateText(parent, "GameFontHighlightLarge", AuctionPrices.Text("SMART_SELL"))
-  smartSellHeader:SetPoint("TOPLEFT", thresholdLabel, "BOTTOMLEFT", -SECTION_INDENT, -28)
+  smartSellHeader:SetPoint("TOPLEFT", minProfitLabel, "BOTTOMLEFT", -SECTION_INDENT, -28)
   local smartSellDescription = CreateSectionDescription(parent, smartSellHeader, "POST_PROFITABLE_OR_EXCLUDE")
 
   local enableLabel = CreateText(parent, ENABLED_LABEL_FONT, AuctionPrices.Text("ENABLE"))
@@ -326,6 +314,8 @@ function AuctionPrices.SetupOptionsPanel()
   RefreshOptionsPanel()
   AuctionPrices.DatabaseChanged.Register(RefreshDatabaseSection)
   AuctionPrices.DoNotSellChanged.Register(RefreshSmartSellSection)
+  AuctionPrices.SellWorthSettingsChanged.Register(RefreshSellWorthSection)
+  AuctionPrices.SmartSellEnabledChanged.Register(RefreshSmartSellSection)
 
   local settingsCategory = Settings.RegisterCanvasLayoutCategory(optionsPanel, "AuctionPrices")
   Settings.RegisterAddOnCategory(settingsCategory)

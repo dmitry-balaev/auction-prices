@@ -19,6 +19,14 @@ local function ShowAuctionPrice(tooltip, itemLink, stackCount)
   end
 end
 
+local function ShowDoNotSellHint(tooltip, itemLink)
+  local hintKey = AuctionPrices.IsDoNotSell(itemLink) and "ALT_CLICK_RETURNS_TO_SALE" or "ALT_CLICK_EXCLUDES_ITEM"
+  tooltip:AddLine(AuctionPrices.Text(hintKey), GRAY_FONT_COLOR:GetRGB())
+  if tooltip:IsShown() then
+    tooltip:Show()
+  end
+end
+
 local function ItemLinkByID(itemID)
   return select(2, C_Item.GetItemInfo(itemID))
 end
@@ -49,8 +57,16 @@ local tooltipHandlers = {}
 
 tooltipHandlers.SetBagItem = function(tooltip, bagID, slotID)
   local containerItemInfo = C_Container.GetContainerItemInfo(bagID, slotID)
-  if containerItemInfo and not AuctionPrices.IsBagItemBound(containerItemInfo) then
-    ShowAuctionPrice(tooltip, containerItemInfo.hyperlink, containerItemInfo.stackCount)
+  if not containerItemInfo or AuctionPrices.IsBagItemBound(containerItemInfo) then
+    return
+  end
+  local itemLink = containerItemInfo.hyperlink
+  local canToggleDoNotSell = AuctionPrices.Bags.CanToggleDoNotSell(bagID, containerItemInfo)
+  if not (canToggleDoNotSell and AuctionPrices.IsDoNotSell(itemLink)) then
+    ShowAuctionPrice(tooltip, itemLink, containerItemInfo.stackCount)
+  end
+  if canToggleDoNotSell then
+    ShowDoNotSellHint(tooltip, itemLink)
   end
 end
 
@@ -114,6 +130,9 @@ end
 
 tooltipHandlers.SetRecipeReagentItem = function(tooltip, recipeID, reagentSlotID)
   local schematic = C_TradeSkillUI.GetRecipeSchematic(recipeID, false, RecipeLevelOfOpenProfession())
+  if not schematic then
+    return
+  end
   local reagent, quantityRequired = ReagentInSlot(schematic, reagentSlotID)
   if reagent then
     ShowAuctionPrice(tooltip, ItemLinkByID(reagent.itemID), quantityRequired)
@@ -123,7 +142,7 @@ end
 tooltipHandlers.SetRecipeResultItem = function(tooltip, recipeID, reagents, allocations, recipeLevel)
   local schematic = C_TradeSkillUI.GetRecipeSchematic(recipeID, false, recipeLevel)
   local recipeOutput = C_TradeSkillUI.GetRecipeOutputItemData(recipeID, reagents, allocations)
-  ShowAuctionPrice(tooltip, recipeOutput and recipeOutput.hyperlink, schematic.quantityMin)
+  ShowAuctionPrice(tooltip, recipeOutput and recipeOutput.hyperlink, schematic and schematic.quantityMin)
 end
 
 local function HookPriceMethod(tooltip, methodName)

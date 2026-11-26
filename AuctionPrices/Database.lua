@@ -103,9 +103,25 @@ function AuctionPrices.AddDoNotSell(itemLink)
   AuctionPrices.DoNotSellChanged.Notify()
 end
 
-function AuctionPrices.RemoveDoNotSell(itemLink)
-  RealmDoNotSellList()[AuctionPrices.PrimaryPriceKey(itemLink)] = nil
+function AuctionPrices.RemoveDoNotSellKey(priceKey)
+  local doNotSell = RealmDoNotSellList()
+  if not priceKey or doNotSell[priceKey] == nil then
+    return
+  end
+  doNotSell[priceKey] = nil
   AuctionPrices.DoNotSellChanged.Notify()
+end
+
+function AuctionPrices.RemoveDoNotSell(itemLink)
+  AuctionPrices.RemoveDoNotSellKey(AuctionPrices.PrimaryPriceKey(itemLink))
+end
+
+function AuctionPrices.DoNotSellPriceKeys()
+  local priceKeys = {}
+  for priceKey in pairs(RealmDoNotSellList()) do
+    table.insert(priceKeys, priceKey)
+  end
+  return priceKeys
 end
 
 function AuctionPrices.CountDoNotSell()

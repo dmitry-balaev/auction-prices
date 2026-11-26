@@ -61,17 +61,13 @@ local function LoadItemDataThen(itemID, callback)
   C_Item.RequestLoadItemDataByID(itemID)
 end
 
-local function ReportScanStatus(statusText)
-  scanStatusCallback(statusText)
-end
-
 local function ReportProcessingPercent(processedCount, auctionCount)
   local percent = math.min(math.floor(processedCount / auctionCount * 100), MAX_SHOWN_PROCESSING_PERCENT)
   if percent == lastShownProcessingPercent then
     return
   end
   lastShownProcessingPercent = percent
-  ReportScanStatus(AuctionPrices.Text("PROCESSING_LOTS", percent))
+  scanStatusCallback(AuctionPrices.Text("PROCESSING_LOTS", percent))
 end
 
 local function IsCurrentScan(generationToken)
@@ -94,7 +90,7 @@ local function FinishScan(collectedPrices)
   if collectedPrices and next(collectedPrices) then
     AuctionPrices.ReplaceStoredPrices(collectedPrices, time())
   end
-  ReportScanStatus(nil)
+  scanStatusCallback(nil)
   AuctionPrices.PriceCheckChanged.Notify()
 end
 
@@ -133,69 +129,69 @@ local function PriceKeysForAuction(itemLink, itemID)
   return priceKeys
 end
 
-local function FinishBatchIfComplete(batch)
-  if IsCurrentScan(batch.generationToken) and batch.allQueued and batch.unfinishedCount == 0 then
-    FinishScan(batch.collectedPrices)
+local function FinishScanIfComplete(scan)
+  if IsCurrentScan(scan.generationToken) and scan.allQueued and scan.unfinishedCount == 0 then
+    FinishScan(scan.collectedPrices)
   end
 end
 
-local function MarkAuctionProcessed(batch)
-  batch.unfinishedCount = batch.unfinishedCount - 1
-  batch.processedCount = batch.processedCount + 1
-  ReportProcessingPercent(batch.processedCount, batch.auctionCount)
-  FinishBatchIfComplete(batch)
+local function MarkAuctionProcessed(scan)
+  scan.unfinishedCount = scan.unfinishedCount - 1
+  scan.processedCount = scan.processedCount + 1
+  ReportProcessingPercent(scan.processedCount, scan.auctionCount)
+  FinishScanIfComplete(scan)
 end
 
-local function StoreAuctionPrice(batch, replicateIndex, itemID, unitPrice)
-  if not IsCurrentScan(batch.generationToken) then
+local function StoreAuctionPrice(scan, replicateIndex, itemID, unitPrice)
+  if not IsCurrentScan(scan.generationToken) then
     return
   end
   local itemLink = C_AuctionHouse.GetReplicateItemLink(replicateIndex)
-  StoreCheapestUnitPrice(batch.collectedPrices, PriceKeysForAuction(itemLink, itemID), unitPrice)
-  MarkAuctionProcessed(batch)
+  StoreCheapestUnitPrice(scan.collectedPrices, PriceKeysForAuction(itemLink, itemID), unitPrice)
+  MarkAuctionProcessed(scan)
 end
 
-local function QueueAuction(batch, replicateIndex)
-  batch.unfinishedCount = batch.unfinishedCount + 1
+local function QueueAuction(scan, replicateIndex)
+  scan.unfinishedCount = scan.unfinishedCount + 1
   local itemID, unitPrice, itemDataIsLoaded = ReadBuyoutAuction(replicateIndex)
   if not itemID then
-    MarkAuctionProcessed(batch)
+    MarkAuctionProcessed(scan)
     return
   end
   if itemDataIsLoaded then
-    StoreAuctionPrice(batch, replicateIndex, itemID, unitPrice)
+    StoreAuctionPrice(scan, replicateIndex, itemID, unitPrice)
     return
   end
   LoadItemDataThen(itemID, function()
-    StoreAuctionPrice(batch, replicateIndex, itemID, unitPrice)
+    StoreAuctionPrice(scan, replicateIndex, itemID, unitPrice)
   end)
 end
 
-local function FinishUnresolvedAuctionsLater(batch)
+local function FinishUnresolvedAuctionsLater(scan)
   C_Timer.After(UNRESOLVED_AUCTION_TIMEOUT_SECONDS, function()
-    if IsCurrentScan(batch.generationToken) then
-      FinishScan(batch.collectedPrices)
+    if IsCurrentScan(scan.generationToken) then
+      FinishScan(scan.collectedPrices)
     end
   end)
 end
 
-local function ProcessAuctionBatch(batch, firstAuctionIndex)
-  if not IsCurrentScan(batch.generationToken) then
+local function ProcessAuctionBatch(scan, firstAuctionIndex)
+  if not IsCurrentScan(scan.generationToken) then
     return
   end
-  local lastAuctionIndex = math.min(firstAuctionIndex + REPLICATE_BATCH_SIZE, batch.auctionCount) - 1
+  local lastAuctionIndex = math.min(firstAuctionIndex + REPLICATE_BATCH_SIZE, scan.auctionCount) - 1
   for replicateIndex = firstAuctionIndex, lastAuctionIndex do
-    QueueAuction(batch, replicateIndex)
+    QueueAuction(scan, replicateIndex)
   end
-  if lastAuctionIndex < batch.auctionCount - 1 then
+  if lastAuctionIndex < scan.auctionCount - 1 then
     C_Timer.After(AUCTION_BATCH_DELAY_SECONDS, function()
-      ProcessAuctionBatch(batch, lastAuctionIndex + 1)
+      ProcessAuctionBatch(scan, lastAuctionIndex + 1)
     end)
     return
   end
-  batch.allQueued = true
-  FinishBatchIfComplete(batch)
-  FinishUnresolvedAuctionsLater(batch)
+  scan.allQueued = true
+  FinishScanIfComplete(scan)
+  FinishUnresolvedAuctionsLater(scan)
 end
 
 local function ProcessReplicateList()
@@ -207,24 +203,27 @@ local function ProcessReplicateList()
   end
 
   lastShownProcessingPercent = nil
-  ProcessAuctionBatch({
+  local scan = {
     generationToken = scanGeneration,
     collectedPrices = {},
     auctionCount = auctionCount,
     unfinishedCount = 0,
     processedCount = 0,
     allQueued = false,
-  }, 0)
+  }
+  ProcessAuctionBatch(scan, 0)
 end
 
-replicateEventFrame:SetScript("OnEvent", function(_, event)
+local function OnReplicateEvent(_, event)
   if event == "AUCTION_HOUSE_CLOSED" then
     FinishScan()
     return
   end
   replicateEventFrame:UnregisterEvent("REPLICATE_ITEM_LIST_UPDATE")
   ProcessReplicateList()
-end)
+end
+
+replicateEventFrame:SetScript("OnEvent", OnReplicateEvent)
 
 function AuctionPrices.Scan.SetStatusCallback(callback)
   scanStatusCallback = callback
@@ -253,7 +252,7 @@ function AuctionPrices.Scan.Start()
   waitingForAuctionList = true
   AuctionPrices.BagPrices.Stop()
   AuctionPrices.GetRealmPriceDatabase().lastAttempt = time()
-  ReportScanStatus(AuctionPrices.Text("RECEIVING_LOTS"))
+  scanStatusCallback(AuctionPrices.Text("RECEIVING_LOTS"))
   AuctionPrices.PriceCheckChanged.Notify()
 
   replicateEventFrame:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")

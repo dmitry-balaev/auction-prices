@@ -56,9 +56,7 @@ end
 
 local function ShowScanButtonTooltip(owner)
   if AuctionPrices.Scan.CanStart() then
-    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-    GameTooltip:SetText(AuctionPrices.Text("SCAN_AND_SAVE_PRICES"), nil, nil, nil, nil, true)
-    GameTooltip:Show()
+    AuctionPrices.ShowTextTooltip(owner, AuctionPrices.Text("SCAN_AND_SAVE_PRICES"))
     return
   end
 
@@ -67,9 +65,7 @@ local function ShowScanButtonTooltip(owner)
     GameTooltip:Hide()
     return
   end
-  GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-  GameTooltip:SetText(statusText, 1, 0.82, 0, nil, true)
-  GameTooltip:Show()
+  AuctionPrices.ShowTextTooltip(owner, statusText, NORMAL_FONT_COLOR:GetRGB())
 end
 
 local function FitScanButton()

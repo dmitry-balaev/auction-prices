@@ -71,7 +71,11 @@
         "ITEM_QUALITY_COLORS",
         "NOT_READY",
         "NUM_TOTAL_EQUIPPED_BAG_SLOTS",
-        "EventUtil"
+        "EventUtil",
+        "COPPER_PER_GOLD",
+        "PanelTemplates_SetNumTabs",
+        "SILVER_PER_GOLD",
+        "EditBox_ClearFocus"
     ],
     "Lua.type.weakUnionCheck": true
 }
