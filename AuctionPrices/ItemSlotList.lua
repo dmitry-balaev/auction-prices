@@ -16,7 +16,9 @@ end
 
 local function OnSlotClick(button, mouseButton)
   if button.excludedFromSale then
-    AuctionPrices.RemoveDoNotSellKey(button.priceKey)
+    if mouseButton == "RightButton" then
+      AuctionPrices.RemoveDoNotSellKey(button.priceKey)
+    end
     return
   end
   if mouseButton == "LeftButton" then
@@ -26,12 +28,47 @@ local function OnSlotClick(button, mouseButton)
   AuctionPrices.AddDoNotSell(button.itemLink)
 end
 
-local function OnSlotEnter(button)
-  if button.excludedFromSale then
-    AuctionPrices.ShowTextTooltip(button, AuctionPrices.Text("CLICK_RETURNS_TO_SALE"))
+local function ColoredItemName(item)
+  if not item then
     return
   end
-  AuctionPrices.ShowTextTooltip(button, AuctionPrices.Text("LEFT_CLICK_POSTS_ITEM"))
+  local itemName, _, itemQuality = C_Item.GetItemInfo(item)
+  if not itemName then
+    return
+  end
+  local qualityColor = ITEM_QUALITY_COLORS[itemQuality]
+  if not qualityColor then
+    return itemName
+  end
+  return qualityColor.hex .. itemName .. "|r"
+end
+
+local function SlotItem(button)
+  if button.itemLink then
+    return button.itemLink
+  end
+  if not button.priceKey then
+    return
+  end
+  return tonumber(button.priceKey:match("^(%d+)"))
+end
+
+local function ShowSlotTooltip(button, firstHintKey)
+  local itemName = ColoredItemName(SlotItem(button))
+  AuctionPrices.ShowTextTooltip(button, itemName or AuctionPrices.Text(firstHintKey))
+  if itemName then
+    GameTooltip:AddLine(AuctionPrices.Text(firstHintKey), nil, nil, nil, true)
+    GameTooltip:Show()
+  end
+end
+
+local function OnSlotEnter(button)
+  if button.excludedFromSale then
+    local hintKey = button.priceKey and "RIGHT_CLICK_RETURNS_TO_SALE" or "EASIER_TO_SELL_TO_VENDOR"
+    ShowSlotTooltip(button, hintKey)
+    return
+  end
+  ShowSlotTooltip(button, "LEFT_CLICK_POSTS_ITEM")
   GameTooltip:AddLine(AuctionPrices.Text("RIGHT_CLICK_EXCLUDES_ITEM"), nil, nil, nil, true)
   GameTooltip:Show()
 end
@@ -72,16 +109,20 @@ local function ShowSlotItem(button, slot, stackCount)
   button.bagID = slot.bagID
   button.slotID = slot.slotID
   button.itemLink = slot.itemLink
+  button.priceKey = nil
   button:SetItemButtonCount(stackCount)
 end
 
 local function ShowExcludedItem(button, entry)
+  button.itemLink = nil
+  button.bagID = nil
+  button.slotID = nil
+  button.priceKey = entry.priceKey
   local slotKey = "id:" .. entry.priceKey
   if button.slotKey == slotKey then
     return
   end
   button.slotKey = slotKey
-  button.priceKey = entry.priceKey
   button:SetItem(entry.itemID)
   button:SetItemButtonCount(0)
 end
@@ -109,11 +150,11 @@ local function ResizeListContent(list, entryCount, columns)
   list.scroll:SetVerticalScroll(math.min(list.scroll:GetVerticalScroll(), list.scroll:GetVerticalScrollRange()))
 end
 
-function AuctionPrices.ItemSlotList.Create(inset, bottomInset, excludedFromSale)
+function AuctionPrices.ItemSlotList.Create(inset, excludedFromSale)
   local list = { buttons = {}, excludedFromSale = excludedFromSale }
   list.scroll = CreateFrame("ScrollFrame", nil, inset)
   list.scroll:SetPoint("TOPLEFT", inset, "TOPLEFT", LIST_PADDING, -LIST_PADDING)
-  list.scroll:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -LIST_PADDING, LIST_PADDING + bottomInset)
+  list.scroll:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -LIST_PADDING, LIST_PADDING)
   list.scroll:EnableMouseWheel(true)
   list.scroll:SetScript("OnMouseWheel", ScrollList)
   list.content = CreateFrame("Frame", nil, list.scroll)
@@ -126,10 +167,10 @@ function AuctionPrices.ItemSlotList.Show(list, slots)
   local columns = ColumnCount(list.scroll)
   for index, slot in ipairs(slots) do
     local button = list.buttons[index] or CreateSlotButton(list)
-    if list.excludedFromSale then
-      ShowExcludedItem(button, slot)
-    else
+    if slot.bagID then
       ShowSlotItem(button, slot, slot.stackCount)
+    else
+      ShowExcludedItem(button, slot)
     end
     PlaceSlotButton(list, button, index, columns)
   end

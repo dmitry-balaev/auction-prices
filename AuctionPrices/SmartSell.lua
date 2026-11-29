@@ -17,8 +17,6 @@ local DURATION_DROPDOWN_OVERFLOW = 27
 local LEFT_TAB_OFFSET = 44
 local RIGHT_TAB_OFFSET = 8
 local LIST_BACKGROUND = "auctionhouse-background-index"
-local HINT_GRAY = 0.75
-local LIST_HINT_HEIGHT = 36
 local LOT_CAPTION_SLACK = 2
 local UNCONSTRAINED_TEXT_WIDTH = 1000
 local ITEM_HEADER_SIDE_MARGINS = 24
@@ -63,15 +61,18 @@ local function ExcludedItems()
   return excluded
 end
 
-local function SellableAuctionSlots()
-  local sellable = {}
-  local slots, slotsWaitingForItemData = AuctionPrices.SellWorth.CollectAuctionSlots()
-  for _, slot in ipairs(slots) do
-    if not AuctionPrices.IsDoNotSell(slot.itemLink) then
-      table.insert(sellable, slot)
+local function NotForSaleItems(vendorSlots)
+  local items = ExcludedItems()
+  local excludedPriceKeys = {}
+  for _, entry in ipairs(items) do
+    excludedPriceKeys[entry.priceKey] = true
+  end
+  for _, slot in ipairs(vendorSlots) do
+    if not excludedPriceKeys[AuctionPrices.PrimaryPriceKey(slot.itemLink)] then
+      table.insert(items, slot)
     end
   end
-  return sellable, slotsWaitingForItemData
+  return items
 end
 
 local function ShowPostButtonTooltip(owner)
@@ -212,12 +213,18 @@ local function RefreshLists()
   if not page or not page:IsShown() then
     return
   end
-  local relevant
-  relevant, waitingForItemData = SellableAuctionSlots()
+  local auctionSlots, vendorSlots
+  auctionSlots, vendorSlots, waitingForItemData = AuctionPrices.SellWorth.CollectCarriedSales()
+  local relevant = {}
+  for _, slot in ipairs(auctionSlots) do
+    if not AuctionPrices.IsDoNotSell(slot.itemLink) then
+      table.insert(relevant, slot)
+    end
+  end
   relevantEntries = relevant
   relevantTotalLabel:SetText(AuctionPrices.Text("TOTAL_SALE_VALUE", AuctionPrices.FormatMoney(TotalStackValue(relevant))))
   AuctionPrices.ItemSlotList.Show(relevantList, relevant)
-  AuctionPrices.ItemSlotList.Show(excludedList, ExcludedItems())
+  AuctionPrices.ItemSlotList.Show(excludedList, NotForSaleItems(vendorSlots))
   UpdatePostButton()
   RefreshPreview()
 end
@@ -346,23 +353,12 @@ local function CreateSectionTab(parent, inset, titleKey, anchorPoint, offsetX)
   PanelTemplates_SelectTab(tab)
 end
 
-local function CreateListHint(inset, textKey)
-  local hint = inset:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  hint:SetPoint("BOTTOMLEFT", inset, "BOTTOMLEFT", 16, 12)
-  hint:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -16, 12)
-  hint:SetJustifyH("CENTER")
-  hint:SetWordWrap(true)
-  hint:SetTextColor(HINT_GRAY, HINT_GRAY, HINT_GRAY)
-  hint:SetText(AuctionPrices.Text(textKey))
-end
-
 local function CreateRelevantList(parent)
   local inset = CreateListBackground(parent)
   inset:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, LIST_TOP)
   inset:SetPoint("BOTTOMRIGHT", parent, "BOTTOM", 0, PREVIEW_BOTTOM_SPACE)
   CreateSectionTab(parent, inset, "PROFITABLE_QUEUE", "TOPLEFT", PAGE_LEFT + LEFT_TAB_OFFSET)
-  CreateListHint(inset, "MORE_PROFITABLE_ON_AUCTION")
-  relevantList = AuctionPrices.ItemSlotList.Create(inset, LIST_HINT_HEIGHT, false)
+  relevantList = AuctionPrices.ItemSlotList.Create(inset, false)
 end
 
 local function CreateExcludedList(parent)
@@ -370,8 +366,7 @@ local function CreateExcludedList(parent)
   inset:SetPoint("TOPLEFT", parent, "TOP", 0, LIST_TOP)
   inset:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, PREVIEW_BOTTOM_SPACE)
   CreateSectionTab(parent, inset, "NOT_FOR_SALE", "TOP", RIGHT_TAB_OFFSET)
-  CreateListHint(inset, "EXCLUDED_FROM_POSTING")
-  excludedList = AuctionPrices.ItemSlotList.Create(inset, LIST_HINT_HEIGHT, true)
+  excludedList = AuctionPrices.ItemSlotList.Create(inset, true)
 end
 
 local function OnPostButtonClicked()
@@ -494,3 +489,4 @@ AuctionPrices.PriceCheckChanged.Register(UpdatePostButton)
 AuctionPrices.SmartSellEnabledChanged.Register(ApplySmartSellEnabled)
 AuctionPrices.DatabaseChanged.Register(RefreshLists)
 AuctionPrices.DoNotSellChanged.Register(RefreshLists)
+AuctionPrices.SellWorthSettingsChanged.Register(RefreshLists)

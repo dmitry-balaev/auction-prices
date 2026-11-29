@@ -1,170 +1,128 @@
 AuctionPrices.Bags = {}
 
-local COPPER_ICON = "Interface\\MoneyFrame\\UI-CopperIcon"
-local SILVER_ICON = "Interface\\MoneyFrame\\UI-SilverIcon"
-local GOLD_ICON = "Interface\\MoneyFrame\\UI-GoldIcon"
-local AUCTION_WORTH_ICON_INSET = 4
-local AUCTION_WORTH_ICON_SCALE = 0.4
-local MIN_AUCTION_WORTH_ICON_SIZE = 12
-local MAX_AUCTION_WORTH_ICON_SIZE = 18
-local AUCTION_WORTH_OVERLAY_LEVEL = 5
-local COIN_OUTLINE_OFFSETS = {
+local VENDOR_ICON = "Interface\\GossipFrame\\VendorGossipIcon"
+local VENDOR_ICON_INSET = 4
+local VENDOR_ICON_SCALE = 0.4
+local MIN_VENDOR_ICON_SIZE = 12
+local MAX_VENDOR_ICON_SIZE = 18
+local VENDOR_ICON_FRAME_LEVEL = 5
+local VENDOR_OUTLINE_OFFSETS = {
   { -1, 1 }, { 0, 1 }, { 1, 1 },
   { -1, 0 }, { 1, 0 },
   { -1, -1 }, { 0, -1 }, { 1, -1 },
 }
-local JUNK_ICON_SHADE = 0.5
 
 local Sale = AuctionPrices.SellWorth.Sale
 
 local refreshQueued = false
 
-local function AuctionAdvantageIcon(itemLink, stackCount)
-  local vendorPrice = select(11, C_Item.GetItemInfo(itemLink)) or 0
-  local auctionPrice = AuctionPrices.GetStoredUnitPrice(itemLink) or 0
-  local advantage = (auctionPrice - vendorPrice) * stackCount
-  if advantage < COPPER_PER_SILVER then
-    return COPPER_ICON
-  end
-  if advantage < COPPER_PER_GOLD then
-    return SILVER_ICON
-  end
-  return GOLD_ICON
+local function VendorIconSize(button)
+  local iconSize = math.floor(button:GetWidth() * VENDOR_ICON_SCALE)
+  return math.min(math.max(iconSize, MIN_VENDOR_ICON_SIZE), MAX_VENDOR_ICON_SIZE)
 end
 
-local function AuctionWorthIconSize(button)
-  local iconSize = math.floor(button:GetWidth() * AUCTION_WORTH_ICON_SCALE)
-  return math.min(math.max(iconSize, MIN_AUCTION_WORTH_ICON_SIZE), MAX_AUCTION_WORTH_ICON_SIZE)
-end
-
-local function CreateAuctionWorthOverlay(button)
+local function CreateVendorIcon(button)
   local overlay = CreateFrame("Frame", nil, button)
-  overlay:SetPoint("TOPLEFT", button, "TOPLEFT", AUCTION_WORTH_ICON_INSET, -AUCTION_WORTH_ICON_INSET)
+  overlay:SetPoint("TOPLEFT", button, "TOPLEFT", VENDOR_ICON_INSET, -VENDOR_ICON_INSET)
   overlay:EnableMouse(false)
   overlay.outlines = {}
-  for index, offset in ipairs(COIN_OUTLINE_OFFSETS) do
+  for index, offset in ipairs(VENDOR_OUTLINE_OFFSETS) do
     local outline = overlay:CreateTexture(nil, "OVERLAY", nil, 0)
     outline:SetPoint("TOPLEFT", offset[1], offset[2])
     outline:SetPoint("BOTTOMRIGHT", offset[1], offset[2])
+    outline:SetTexture(VENDOR_ICON)
     outline:SetVertexColor(0, 0, 0, 1)
     overlay.outlines[index] = outline
   end
   local icon = overlay:CreateTexture(nil, "OVERLAY", nil, 1)
   icon:SetAllPoints()
-  overlay.coinIcon = icon
-  button.auctionPricesWorthOverlay = overlay
+  icon:SetTexture(VENDOR_ICON)
+  button.auctionPricesVendorIcon = overlay
   return overlay
 end
 
-local function ShowAuctionWorthOverlay(button, coinIcon)
-  local overlay = button.auctionPricesWorthOverlay
+local function ShowVendorIcon(button)
+  local overlay = button.auctionPricesVendorIcon
   if not overlay then
     if InCombatLockdown() then
       return
     end
-    overlay = CreateAuctionWorthOverlay(button)
+    overlay = CreateVendorIcon(button)
   end
-  local iconSize = AuctionWorthIconSize(button)
-  overlay:SetFrameLevel(button:GetFrameLevel() + AUCTION_WORTH_OVERLAY_LEVEL)
+  local iconSize = VendorIconSize(button)
+  overlay:SetFrameLevel(button:GetFrameLevel() + VENDOR_ICON_FRAME_LEVEL)
   overlay:SetSize(iconSize, iconSize)
-  overlay.coinIcon:SetTexture(coinIcon)
-  for _, outline in ipairs(overlay.outlines) do
-    outline:SetTexture(coinIcon)
-  end
   overlay:Show()
 end
 
-local function HideAuctionWorthOverlay(button)
-  if button.auctionPricesWorthOverlay then
-    button.auctionPricesWorthOverlay:Hide()
+local function HideVendorIcon(button)
+  if button.auctionPricesVendorIcon then
+    button.auctionPricesVendorIcon:Hide()
   end
-end
-
-local function SetJunkShade(button, shaded)
-  local shade = shaded and JUNK_ICON_SHADE or 1
-  button.icon:SetVertexColor(shade, shade, shade, 1)
-end
-
-local function ClearButtonMark(button)
-  HideAuctionWorthOverlay(button)
-  SetJunkShade(button, false)
 end
 
 local function MarkButton(button, containerItemInfo)
   local itemLink = containerItemInfo.hyperlink
+  if AuctionPrices.IsDoNotSell(itemLink) then
+    HideVendorIcon(button)
+    return
+  end
   local bestSale = AuctionPrices.SellWorth.BestSale(containerItemInfo)
   if bestSale == Sale.Unknown then
-    ClearButtonMark(button)
+    HideVendorIcon(button)
     AuctionPrices.SellWorth.RequestItemData(itemLink)
     return
   end
-  local mark = AuctionPrices.GetSellWorthSettings().mark
-  local showAuctionIcon = bestSale == Sale.Auction
-    and mark ~= AuctionPrices.SellWorthMarks.Vendor
-    and not AuctionPrices.IsDoNotSell(itemLink)
-  local shadeAsJunk = bestSale == Sale.Vendor and mark ~= AuctionPrices.SellWorthMarks.Auction
-  if showAuctionIcon then
-    ShowAuctionWorthOverlay(button, AuctionAdvantageIcon(itemLink, containerItemInfo.stackCount))
+  if bestSale == Sale.Vendor then
+    ShowVendorIcon(button)
   else
-    HideAuctionWorthOverlay(button)
+    HideVendorIcon(button)
   end
-  SetJunkShade(button, shadeAsJunk)
 end
 
-local function CarriedContainerItem(button)
-  local bagID = button.bagID or button:GetAttribute("bagid")
-  local slotID = button:GetID()
-  if not bagID or slotID <= 0 or not AuctionPrices.IsCarriedBag(bagID) then
+local function BagIDInRange(bagID, firstBagID, lastBagID)
+  return firstBagID and lastBagID and bagID >= firstBagID and bagID <= lastBagID
+end
+
+local function IsBankBag(bagID)
+  local bagIndex = Enum and Enum.BagIndex
+  if not bagID or not bagIndex then
+    return false
+  end
+  return BagIDInRange(bagID, bagIndex.CharacterBankTab_1, bagIndex.CharacterBankTab_9)
+    or BagIDInRange(bagID, bagIndex.AccountBankTab_1, bagIndex.AccountBankTab_9)
+end
+
+local function BankBagAndSlot(button)
+  if not button.GetBankTabID or not button.GetContainerSlotID then
+    return
+  end
+  return button:GetBankTabID(), button:GetContainerSlotID()
+end
+
+local function BagAndSlot(button)
+  local bagID, slotID = BankBagAndSlot(button)
+  if bagID and slotID then
+    return bagID, slotID
+  end
+  return button.bagID or button:GetAttribute("bagid"), button:GetID()
+end
+
+local function MarkableContainerItem(button)
+  local bagID, slotID = BagAndSlot(button)
+  if not bagID or not slotID or slotID <= 0 then
+    return
+  end
+  if not AuctionPrices.IsCarriedBag(bagID) and not IsBankBag(bagID) then
     return
   end
   return C_Container.GetContainerItemInfo(bagID, slotID)
 end
 
-local function DoNotSellTogglingEnabled()
-  return AuctionPrices.GetSellWorthSettings().enabled or AuctionPrices.GetSmartSellSettings().enabled
-end
-
-function AuctionPrices.Bags.CanToggleDoNotSell(bagID, containerItemInfo)
-  return DoNotSellTogglingEnabled()
-    and AuctionPrices.IsCarriedBag(bagID)
-    and not AuctionPrices.IsBagItemBound(containerItemInfo)
-end
-
-local function RefreshOwnedTooltip(button)
-  if not GameTooltip:IsOwned(button) then
-    return
-  end
-  local onEnter = button:GetScript("OnEnter")
-  if onEnter then
-    onEnter(button)
-  end
-end
-
-local function ToggleDoNotSell(button)
-  local containerItemInfo = CarriedContainerItem(button)
-  local bagID = button.bagID or button:GetAttribute("bagid")
-  if not containerItemInfo or not AuctionPrices.Bags.CanToggleDoNotSell(bagID, containerItemInfo) then
-    return
-  end
-  local itemLink = containerItemInfo.hyperlink
-  if AuctionPrices.IsDoNotSell(itemLink) then
-    AuctionPrices.RemoveDoNotSell(itemLink)
-  else
-    AuctionPrices.AddDoNotSell(itemLink)
-  end
-  RefreshOwnedTooltip(button)
-end
-
-local function OnItemButtonModifiedClick(button, mouseButton)
-  if mouseButton == "LeftButton" and IsAltKeyDown() and not IsShiftKeyDown() and not IsControlKeyDown() then
-    ToggleDoNotSell(button)
-  end
-end
-
 local function UpdateButton(button)
-  local containerItemInfo = CarriedContainerItem(button)
+  local containerItemInfo = MarkableContainerItem(button)
   if not containerItemInfo or not AuctionPrices.GetSellWorthSettings().enabled then
-    ClearButtonMark(button)
+    HideVendorIcon(button)
     return
   end
   MarkButton(button, containerItemInfo)
@@ -178,8 +136,18 @@ local function UpdateBagFrame(frame)
     if button:IsShown() then
       UpdateButton(button)
     else
-      ClearButtonMark(button)
+      HideVendorIcon(button)
     end
+  end
+end
+
+local function UpdateBankPanel()
+  local panel = BankPanel
+  if not panel or not panel.EnumerateValidItems then
+    return
+  end
+  for button in panel:EnumerateValidItems() do
+    UpdateButton(button)
   end
 end
 
@@ -187,6 +155,7 @@ function AuctionPrices.RefreshBagIcons()
   for _, frame in ContainerFrameUtil_EnumerateContainerFrames() do
     UpdateBagFrame(frame)
   end
+  UpdateBankPanel()
 end
 
 local function QueueRefresh()
@@ -212,10 +181,9 @@ local function HookContainerFrames()
   hooksecurefunc(ContainerFrameMixin, "UpdateItems", UpdateBagFrame)
   hooksecurefunc(ContainerFrameMixin, "UpdateItemLayout", UpdateBagFrame)
   hooksecurefunc(ContainerFrameItemButtonMixin, "UpdateCooldown", UpdateButton)
-  hooksecurefunc(ContainerFrameItemButtonMixin, "OnModifiedClick", OnItemButtonModifiedClick)
   hooksecurefunc(ContainerFrameItemButtonMixin, "SetHasItem", function(button, hasItem)
     if not hasItem then
-      ClearButtonMark(button)
+      HideVendorIcon(button)
     end
   end)
   hooksecurefunc("ContainerFrame_GenerateFrame", function(frame)
@@ -228,12 +196,29 @@ local function HookContainerFrames()
   end
 end
 
+local bankButtonsHooked = false
+
+local function HookBankItemButtons()
+  if bankButtonsHooked or not BankPanelItemButtonMixin then
+    return
+  end
+  bankButtonsHooked = true
+  hooksecurefunc(BankPanelItemButtonMixin, "Refresh", UpdateButton)
+end
+
+local function OnBankFrameOpened()
+  HookBankItemButtons()
+  QueueRefresh()
+end
+
 function AuctionPrices.Bags.Install()
   HookContainerFrames()
+  HookBankItemButtons()
 
   AuctionPrices.ListenToEvents({
     BAG_OPEN = QueueRefresh,
     BAG_UPDATE_DELAYED = QueueRefresh,
+    BANKFRAME_OPENED = OnBankFrameOpened,
     PLAYER_REGEN_ENABLED = QueueRefresh,
   })
   AuctionPrices.SellWorth.ItemDataLoaded.Register(QueueRefresh)

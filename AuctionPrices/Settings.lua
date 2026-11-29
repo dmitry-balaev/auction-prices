@@ -1,21 +1,9 @@
-AuctionPrices.Currencies = {
-  Copper = "copper",
-  Silver = "silver",
-  Gold = "gold",
-}
-
-AuctionPrices.SellWorthMarks = {
-  Auction = "auction",
-  Vendor = "vendor",
-  Both = "both",
-}
-
 local DEFAULTS_BY_GROUP = {
   sellWorth = {
     enabled = false,
-    minProfit = 1,
-    minProfitCurrency = AuctionPrices.Currencies.Silver,
-    mark = AuctionPrices.SellWorthMarks.Auction,
+    priceDifferenceUnderSilver = 30,
+    priceDifferenceUnderGold = 15,
+    priceDifferenceOverGold = 5,
   },
   smartSell = {
     enabled = false,

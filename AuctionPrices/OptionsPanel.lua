@@ -1,22 +1,34 @@
-local MIN_PROFIT_MAX_DIGITS = 5
-local MIN_PROFIT_INPUT_WIDTH = 60
-local CURRENCY_DROPDOWN_WIDTH = 40
-local CURRENCY_ICON_SIZE = 14
+local PRICE_DIFFERENCE_MIN = 5
+local PRICE_DIFFERENCE_MAX = 30
+local PRICE_DIFFERENCE_STEP = 5
+local PRICE_DIFFERENCE_SLIDER_WIDTH = 160
+local COPPER_ICON = "|TInterface\\MoneyFrame\\UI-CopperIcon:12:12:2:0|t"
+local SILVER_ICON = "|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:2:0|t"
+local GOLD_ICON = "|TInterface\\MoneyFrame\\UI-GoldIcon:12:12:2:0|t"
 
-local MARK_OPTIONS = {
-  { mark = AuctionPrices.SellWorthMarks.Auction, textKey = "MARK_PROFITABLE_WITH_ICON" },
-  { mark = AuctionPrices.SellWorthMarks.Vendor, textKey = "DIM_UNPROFITABLE" },
-  { mark = AuctionPrices.SellWorthMarks.Both, textKey = "MARK_BOTH_WAYS" },
+local PRICE_DIFFERENCE_ROWS = {
+  {
+    sliderName = "AuctionPricesUnderSilverSlider",
+    settingKey = "priceDifferenceUnderSilver",
+    coinIcon = COPPER_ICON,
+  },
+  {
+    sliderName = "AuctionPricesUnderGoldSlider",
+    settingKey = "priceDifferenceUnderGold",
+    coinIcon = SILVER_ICON,
+  },
+  {
+    sliderName = "AuctionPricesOverGoldSlider",
+    settingKey = "priceDifferenceOverGold",
+    coinIcon = GOLD_ICON,
+    showRange = true,
+  },
 }
-
-local CURRENCY_OPTIONS = {
-  { currency = AuctionPrices.Currencies.Copper, icon = "Interface\\MoneyFrame\\UI-CopperIcon" },
-  { currency = AuctionPrices.Currencies.Silver, icon = "Interface\\MoneyFrame\\UI-SilverIcon" },
-  { currency = AuctionPrices.Currencies.Gold, icon = "Interface\\MoneyFrame\\UI-GoldIcon" },
-}
+local PRICE_DIFFERENCE_ROW_GAP = -8
+local PRICE_DIFFERENCE_RANGE_OFFSET = -6
 
 local PANEL_WIDTH = 560
-local PANEL_HEIGHT = 640
+local PANEL_HEIGHT = 720
 local PANEL_PADDING = 16
 local SECTION_INDENT = 20
 local CONTROL_COLUMN_OFFSET = 250
@@ -25,8 +37,6 @@ local ACTION_BUTTON_HEIGHT = 22
 
 local ENABLED_LABEL_FONT = "GameFontNormal"
 local DISABLED_LABEL_FONT = "GameFontDisable"
-local ENABLED_INPUT_FONT = "ChatFontNormal"
-local DISABLED_INPUT_FONT = "GameFontDisable"
 
 local lastScanLabel
 local priceCountLabel
@@ -35,11 +45,7 @@ local doNotSellCountLabel
 local clearDoNotSellButton
 local smartSellCheckbox
 local sellWorthCheckbox
-local markLabel
-local markDropdown
-local minProfitLabel
-local minProfitInput
-local currencyDropdown
+local lastPriceDifferenceLabel
 
 local function LastScanText()
   local lastScanTime = AuctionPrices.GetRealmPriceDatabase().lastScan
@@ -49,45 +55,42 @@ local function LastScanText()
   return AuctionPrices.Text("LAST_SCAN_TIME", date("%d-%m-%Y %H:%M", lastScanTime))
 end
 
-local function MarkOptionText(mark)
-  for _, option in ipairs(MARK_OPTIONS) do
-    if option.mark == mark then
-      return AuctionPrices.Text(option.textKey)
-    end
-  end
+local function PercentText(percent)
+  return percent .. "%"
 end
 
-local function CurrencyIconText(option)
-  return ("|T%s:%d:%d|t"):format(option.icon, CURRENCY_ICON_SIZE, CURRENCY_ICON_SIZE)
+local function NearestPriceDifference(value)
+  local stepsFromMinimum = math.floor((value - PRICE_DIFFERENCE_MIN) / PRICE_DIFFERENCE_STEP + 0.5)
+  local percent = PRICE_DIFFERENCE_MIN + stepsFromMinimum * PRICE_DIFFERENCE_STEP
+  return math.min(PRICE_DIFFERENCE_MAX, math.max(PRICE_DIFFERENCE_MIN, percent))
 end
 
-local function CurrencyOptionText(currency)
-  for _, option in ipairs(CURRENCY_OPTIONS) do
-    if option.currency == currency then
-      return CurrencyIconText(option)
-    end
+local function PriceDifferenceLabelText(row, percent)
+  local percentText = PercentText(percent)
+  if row.slider:IsEnabled() then
+    percentText = WHITE_FONT_COLOR:WrapTextInColorCode(percentText)
   end
+  return AuctionPrices.Text("PROFIT_IN") .. " " .. row.coinIcon .. " — " .. percentText
 end
 
-local function SetDropdownEnabled(dropdown, enabled)
-  if enabled then
-    UIDropDownMenu_EnableDropDown(dropdown)
-  else
-    UIDropDownMenu_DisableDropDown(dropdown)
-  end
+local function ShowPriceDifference(row, percent)
+  row.label:SetText(PriceDifferenceLabelText(row, percent))
 end
 
 local function SetSellWorthControlsEnabled(enabled)
-  local labelFont = enabled and ENABLED_LABEL_FONT or DISABLED_LABEL_FONT
-  markLabel:SetFontObject(labelFont)
-  minProfitLabel:SetFontObject(labelFont)
-  minProfitInput:SetFontObject(enabled and ENABLED_INPUT_FONT or DISABLED_INPUT_FONT)
-  minProfitInput:SetEnabled(enabled)
-  if not enabled then
-    minProfitInput:ClearFocus()
+  local textShade = enabled and 1 or 0.5
+  for _, row in ipairs(PRICE_DIFFERENCE_ROWS) do
+    row.label:SetFontObject(enabled and ENABLED_LABEL_FONT or DISABLED_LABEL_FONT)
+    if enabled then
+      row.slider:Enable()
+    else
+      row.slider:Disable()
+    end
+    if row.showRange then
+      _G[row.slider:GetName() .. "Low"]:SetTextColor(textShade, textShade, textShade)
+      _G[row.slider:GetName() .. "High"]:SetTextColor(textShade, textShade, textShade)
+    end
   end
-  SetDropdownEnabled(markDropdown, enabled)
-  SetDropdownEnabled(currencyDropdown, enabled)
 end
 
 local function RefreshDatabaseSection()
@@ -100,10 +103,14 @@ end
 local function RefreshSellWorthSection()
   local sellWorthSettings = AuctionPrices.GetSellWorthSettings()
   sellWorthCheckbox:SetChecked(sellWorthSettings.enabled)
-  UIDropDownMenu_SetText(markDropdown, MarkOptionText(sellWorthSettings.mark))
-  minProfitInput:SetNumber(sellWorthSettings.minProfit)
-  UIDropDownMenu_SetText(currencyDropdown, CurrencyOptionText(sellWorthSettings.minProfitCurrency))
   SetSellWorthControlsEnabled(sellWorthSettings.enabled)
+  for _, row in ipairs(PRICE_DIFFERENCE_ROWS) do
+    local percent = sellWorthSettings[row.settingKey]
+    if row.slider:GetValue() ~= percent then
+      row.slider:SetValue(percent)
+    end
+    ShowPriceDifference(row, percent)
+  end
 end
 
 local function RefreshSmartSellSection()
@@ -127,50 +134,17 @@ local function OnSellWorthCheckboxClicked(checkbox)
   AuctionPrices.ChangeSellWorthSetting("enabled", checkbox:GetChecked())
 end
 
-local function OnMarkSelected(_, mark)
-  AuctionPrices.ChangeSellWorthSetting("mark", mark)
-end
-
-local function InitializeMarkDropdown()
-  local selectedMark = AuctionPrices.GetSellWorthSettings().mark
-  for _, option in ipairs(MARK_OPTIONS) do
-    local optionInfo = UIDropDownMenu_CreateInfo()
-    optionInfo.text = AuctionPrices.Text(option.textKey)
-    optionInfo.arg1 = option.mark
-    optionInfo.checked = selectedMark == option.mark
-    optionInfo.func = OnMarkSelected
-    UIDropDownMenu_AddButton(optionInfo)
+local function OnPriceDifferenceChanged(slider, value)
+  local percent = NearestPriceDifference(value)
+  if math.abs(value - percent) > 0.01 then
+    slider:SetValue(percent)
+    return
   end
-end
-
-local function OnCurrencySelected(_, currency)
-  AuctionPrices.ChangeSellWorthSetting("minProfitCurrency", currency)
-end
-
-local function InitializeCurrencyDropdown()
-  local selectedCurrency = AuctionPrices.GetSellWorthSettings().minProfitCurrency
-  for _, option in ipairs(CURRENCY_OPTIONS) do
-    local optionInfo = UIDropDownMenu_CreateInfo()
-    optionInfo.text = CurrencyIconText(option)
-    optionInfo.arg1 = option.currency
-    optionInfo.checked = selectedCurrency == option.currency
-    optionInfo.func = OnCurrencySelected
-    UIDropDownMenu_AddButton(optionInfo)
+  ShowPriceDifference(slider.priceDifferenceRow, percent)
+  local settingKey = slider.priceDifferenceRow.settingKey
+  if AuctionPrices.GetSellWorthSettings()[settingKey] ~= percent then
+    AuctionPrices.ChangeSellWorthSetting(settingKey, percent)
   end
-end
-
-local function SaveMinProfitInput(input)
-  local minProfit = input:GetNumber()
-  if AuctionPrices.GetSellWorthSettings().minProfit ~= minProfit then
-    AuctionPrices.ChangeSellWorthSetting("minProfit", minProfit)
-  else
-    input:SetNumber(minProfit)
-  end
-end
-
-local function OnMinProfitEscapePressed(input)
-  input:SetNumber(AuctionPrices.GetSellWorthSettings().minProfit)
-  input:ClearFocus()
 end
 
 local function CreateText(parent, font, text)
@@ -240,53 +214,59 @@ local function CreateDatabaseSection(parent)
   clearDatabaseButton:SetPoint("TOPLEFT", priceCountLabel, "BOTTOMLEFT", 0, -12)
 end
 
-local function CreateMinProfitInput(parent)
-  local input = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
-  input:SetPoint("LEFT", minProfitLabel, "LEFT", CONTROL_COLUMN_OFFSET + 6, 0)
-  input:SetSize(MIN_PROFIT_INPUT_WIDTH, 20)
-  input:SetAutoFocus(false)
-  input:SetNumeric(true)
-  input:SetMaxLetters(MIN_PROFIT_MAX_DIGITS)
-  input:SetScript("OnEnterPressed", EditBox_ClearFocus)
-  input:SetScript("OnEscapePressed", OnMinProfitEscapePressed)
-  input:SetScript("OnEditFocusLost", SaveMinProfitInput)
-  return input
-end
-
-local function CreateCurrencyDropdown(parent)
-  local dropdown = CreateFrame("Frame", "AuctionPricesCurrencyDropdown", parent, "UIDropDownMenuTemplate")
-  dropdown:SetPoint("LEFT", minProfitInput, "RIGHT", -8, -2)
-  UIDropDownMenu_SetWidth(dropdown, CURRENCY_DROPDOWN_WIDTH)
-  UIDropDownMenu_Initialize(dropdown, InitializeCurrencyDropdown)
-  return dropdown
+local function CreatePriceDifferenceSlider(parent, row, label)
+  local slider = CreateFrame("Slider", row.sliderName, parent, "OptionsSliderTemplate")
+  slider:SetPoint("LEFT", label, "LEFT", CONTROL_COLUMN_OFFSET, 0)
+  slider.Text:Hide()
+  slider:SetWidth(PRICE_DIFFERENCE_SLIDER_WIDTH)
+  slider:SetMinMaxValues(PRICE_DIFFERENCE_MIN, PRICE_DIFFERENCE_MAX)
+  slider:SetValueStep(PRICE_DIFFERENCE_STEP)
+  if slider.SetObeyStepOnDrag then
+    slider:SetObeyStepOnDrag(true)
+  end
+  local lowLabel = _G[slider:GetName() .. "Low"]
+  local highLabel = _G[slider:GetName() .. "High"]
+  if row.showRange then
+    lowLabel:ClearAllPoints()
+    highLabel:ClearAllPoints()
+    lowLabel:SetPoint("TOPLEFT", slider, "BOTTOMLEFT", 0, PRICE_DIFFERENCE_RANGE_OFFSET)
+    highLabel:SetPoint("TOPRIGHT", slider, "BOTTOMRIGHT", 0, PRICE_DIFFERENCE_RANGE_OFFSET)
+    lowLabel:SetText(PercentText(PRICE_DIFFERENCE_MIN))
+    highLabel:SetText(PercentText(PRICE_DIFFERENCE_MAX))
+  else
+    lowLabel:Hide()
+    highLabel:Hide()
+  end
+  slider.priceDifferenceRow = row
+  slider:SetScript("OnValueChanged", OnPriceDifferenceChanged)
+  return slider
 end
 
 local function CreateSellWorthSection(parent)
   local sellWorthHeader = CreateText(parent, "GameFontHighlightLarge", AuctionPrices.Text("AUCTION_PROFITABILITY"))
   sellWorthHeader:SetPoint("TOPLEFT", clearDatabaseButton, "BOTTOMLEFT", -SECTION_INDENT, -22)
-  local sellWorthDescription = CreateSectionDescription(parent, sellWorthHeader, "BAG_MARKS_AUCTION_OR_VENDOR")
+  local sellWorthDescription = CreateSectionDescription(parent, sellWorthHeader, "VENDOR_SALE_ICON")
 
   local enableLabel = CreateText(parent, ENABLED_LABEL_FONT, AuctionPrices.Text("ENABLE"))
   enableLabel:SetPoint("TOPLEFT", sellWorthDescription, "BOTTOMLEFT", SECTION_INDENT, -14)
   sellWorthCheckbox = CreateCheckbox(parent, enableLabel, OnSellWorthCheckboxClicked)
 
-  markLabel = CreateText(parent, ENABLED_LABEL_FONT, AuctionPrices.Text("HOW_TO_MARK"))
-  markLabel:SetPoint("TOPLEFT", enableLabel, "BOTTOMLEFT", 0, -20)
-
-  markDropdown = CreateFrame("Frame", "AuctionPricesSellWorthDropdown", parent, "UIDropDownMenuTemplate")
-  markDropdown:SetPoint("LEFT", markLabel, "LEFT", CONTROL_COLUMN_OFFSET - 16, -2)
-  UIDropDownMenu_SetWidth(markDropdown, 180)
-  UIDropDownMenu_Initialize(markDropdown, InitializeMarkDropdown)
-
-  minProfitLabel = CreateText(parent, ENABLED_LABEL_FONT, AuctionPrices.Text("MIN_PROFIT"))
-  minProfitLabel:SetPoint("TOPLEFT", markLabel, "BOTTOMLEFT", 0, -24)
-  minProfitInput = CreateMinProfitInput(parent)
-  currencyDropdown = CreateCurrencyDropdown(parent)
+  local previousRow = enableLabel
+  local rowGap = -16
+  for _, row in ipairs(PRICE_DIFFERENCE_ROWS) do
+    local label = CreateText(parent, ENABLED_LABEL_FONT, AuctionPrices.Text("PROFIT_IN") .. " " .. row.coinIcon)
+    label:SetPoint("TOPLEFT", previousRow, "BOTTOMLEFT", 0, rowGap)
+    row.label = label
+    row.slider = CreatePriceDifferenceSlider(parent, row, label)
+    previousRow = label
+    lastPriceDifferenceLabel = label
+    rowGap = PRICE_DIFFERENCE_ROW_GAP
+  end
 end
 
 local function CreateSmartSellSection(parent)
   local smartSellHeader = CreateText(parent, "GameFontHighlightLarge", AuctionPrices.Text("SMART_SELL"))
-  smartSellHeader:SetPoint("TOPLEFT", minProfitLabel, "BOTTOMLEFT", -SECTION_INDENT, -28)
+  smartSellHeader:SetPoint("TOPLEFT", lastPriceDifferenceLabel, "BOTTOMLEFT", -SECTION_INDENT, -34)
   local smartSellDescription = CreateSectionDescription(parent, smartSellHeader, "POST_PROFITABLE_OR_EXCLUDE")
 
   local enableLabel = CreateText(parent, ENABLED_LABEL_FONT, AuctionPrices.Text("ENABLE"))

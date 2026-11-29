@@ -23,20 +23,23 @@ function AuctionPrices.SellWorth.RequestItemData(itemLink)
   C_Item.RequestLoadItemDataByID(itemID)
 end
 
-local COPPER_PER_CURRENCY = {
-  [AuctionPrices.Currencies.Copper] = 1,
-  [AuctionPrices.Currencies.Silver] = COPPER_PER_SILVER,
-  [AuctionPrices.Currencies.Gold] = COPPER_PER_GOLD,
-}
+local COPPER_PER_SILVER = 100
+local COPPER_PER_GOLD = 10000
 
-local function MinProfitInCopper()
+local function RequiredPriceDifferencePercent(vendorPrice)
   local settings = AuctionPrices.GetSellWorthSettings()
-  return settings.minProfit * COPPER_PER_CURRENCY[settings.minProfitCurrency]
+  if vendorPrice < COPPER_PER_SILVER then
+    return settings.priceDifferenceUnderSilver
+  end
+  if vendorPrice < COPPER_PER_GOLD then
+    return settings.priceDifferenceUnderGold
+  end
+  return settings.priceDifferenceOverGold
 end
 
-local function AuctionPriceBeatsVendor(auctionPrice, vendorPrice, stackCount)
-  local stackProfit = (auctionPrice - vendorPrice) * stackCount
-  return stackProfit > 0 and stackProfit >= MinProfitInCopper()
+local function AuctionPriceBeatsVendor(auctionPrice, vendorPrice)
+  local requiredPercent = RequiredPriceDifferencePercent(vendorPrice)
+  return (auctionPrice - vendorPrice) * 100 >= vendorPrice * requiredPercent
 end
 
 function AuctionPrices.SellWorth.BestSale(containerItemInfo)
@@ -52,14 +55,24 @@ function AuctionPrices.SellWorth.BestSale(containerItemInfo)
   if vendorPrice == 0 then
     return auctionPrice > 0 and Sale.Auction or Sale.NotComparable
   end
-  if AuctionPriceBeatsVendor(auctionPrice, vendorPrice, containerItemInfo.stackCount) then
+  if AuctionPriceBeatsVendor(auctionPrice, vendorPrice) then
     return Sale.Auction
   end
   return Sale.Vendor
 end
 
-function AuctionPrices.SellWorth.CollectAuctionSlots()
-  local slots = {}
+local function CarriedSlot(bagID, slotID, itemInfo)
+  return {
+    bagID = bagID,
+    slotID = slotID,
+    itemLink = itemInfo.hyperlink,
+    stackCount = itemInfo.stackCount,
+  }
+end
+
+function AuctionPrices.SellWorth.CollectCarriedSales()
+  local auctionSlots = {}
+  local vendorSlots = {}
   local waitingForItemData = false
   AuctionPrices.EachCarriedBagSlot(function(bagID, slotID)
     local itemInfo = C_Container.GetContainerItemInfo(bagID, slotID)
@@ -71,15 +84,17 @@ function AuctionPrices.SellWorth.CollectAuctionSlots()
       waitingForItemData = true
       AuctionPrices.SellWorth.RequestItemData(itemInfo.hyperlink)
     elseif bestSale == Sale.Auction then
-      table.insert(slots, {
-        bagID = bagID,
-        slotID = slotID,
-        itemLink = itemInfo.hyperlink,
-        stackCount = itemInfo.stackCount,
-      })
+      table.insert(auctionSlots, CarriedSlot(bagID, slotID, itemInfo))
+    elseif bestSale == Sale.Vendor then
+      table.insert(vendorSlots, CarriedSlot(bagID, slotID, itemInfo))
     end
   end)
-  return slots, waitingForItemData
+  return auctionSlots, vendorSlots, waitingForItemData
+end
+
+function AuctionPrices.SellWorth.CollectAuctionSlots()
+  local auctionSlots, _, waitingForItemData = AuctionPrices.SellWorth.CollectCarriedSales()
+  return auctionSlots, waitingForItemData
 end
 
 local function OnItemDataLoadResult(itemID, success)

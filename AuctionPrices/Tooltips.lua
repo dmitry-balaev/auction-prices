@@ -19,14 +19,6 @@ local function ShowAuctionPrice(tooltip, itemLink, stackCount)
   end
 end
 
-local function ShowDoNotSellHint(tooltip, itemLink)
-  local hintKey = AuctionPrices.IsDoNotSell(itemLink) and "ALT_CLICK_RETURNS_TO_SALE" or "ALT_CLICK_EXCLUDES_ITEM"
-  tooltip:AddLine(AuctionPrices.Text(hintKey), GRAY_FONT_COLOR:GetRGB())
-  if tooltip:IsShown() then
-    tooltip:Show()
-  end
-end
-
 local function ItemLinkByID(itemID)
   return select(2, C_Item.GetItemInfo(itemID))
 end
@@ -60,14 +52,7 @@ tooltipHandlers.SetBagItem = function(tooltip, bagID, slotID)
   if not containerItemInfo or AuctionPrices.IsBagItemBound(containerItemInfo) then
     return
   end
-  local itemLink = containerItemInfo.hyperlink
-  local canToggleDoNotSell = AuctionPrices.Bags.CanToggleDoNotSell(bagID, containerItemInfo)
-  if not (canToggleDoNotSell and AuctionPrices.IsDoNotSell(itemLink)) then
-    ShowAuctionPrice(tooltip, itemLink, containerItemInfo.stackCount)
-  end
-  if canToggleDoNotSell then
-    ShowDoNotSellHint(tooltip, itemLink)
-  end
+  ShowAuctionPrice(tooltip, containerItemInfo.hyperlink, containerItemInfo.stackCount)
 end
 
 tooltipHandlers.SetInventoryItem = function(tooltip, unit, slotID)
