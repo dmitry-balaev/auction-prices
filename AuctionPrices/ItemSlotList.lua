@@ -28,48 +28,27 @@ local function OnSlotClick(button, mouseButton)
   AuctionPrices.AddDoNotSell(button.itemLink)
 end
 
-local function ColoredItemName(item)
-  if not item then
+local function ShowFullItemTooltip(button)
+  GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+  if button.bagID then
+    GameTooltip:SetBagItem(button.bagID, button.slotID)
     return
   end
-  local itemName, _, itemQuality = C_Item.GetItemInfo(item)
-  if not itemName then
+  local itemID = button.priceKey and tonumber(button.priceKey:match("^(%d+)"))
+  if not itemID then
     return
   end
-  local qualityColor = ITEM_QUALITY_COLORS[itemQuality]
-  if not qualityColor then
-    return itemName
-  end
-  return qualityColor.hex .. itemName .. "|r"
+  GameTooltip:SetItemByID(itemID)
 end
 
-local function SlotItem(button)
-  if button.itemLink then
-    return button.itemLink
-  end
-  if not button.priceKey then
-    return
-  end
-  return tonumber(button.priceKey:match("^(%d+)"))
-end
-
-local function ShowSlotTooltip(button, firstHintKey)
-  local itemName = ColoredItemName(SlotItem(button))
-  AuctionPrices.ShowTextTooltip(button, itemName or AuctionPrices.Text(firstHintKey))
-  if itemName then
-    GameTooltip:AddLine(AuctionPrices.Text(firstHintKey), nil, nil, nil, true)
-    GameTooltip:Show()
-  end
-end
-
-local function OnSlotEnter(button)
+local function ShowSlotTooltip(button)
+  ShowFullItemTooltip(button)
   if button.excludedFromSale then
-    local hintKey = button.priceKey and "RIGHT_CLICK_RETURNS_TO_SALE" or "EASIER_TO_SELL_TO_VENDOR"
-    ShowSlotTooltip(button, hintKey)
-    return
+    GameTooltip:AddLine(AuctionPrices.Text("RIGHT_CLICK_RETURNS_TO_SALE"), nil, nil, nil, true)
+  else
+    GameTooltip:AddLine(AuctionPrices.Text("LEFT_CLICK_POSTS_ITEM"), nil, nil, nil, true)
+    GameTooltip:AddLine(AuctionPrices.Text("RIGHT_CLICK_EXCLUDES_ITEM"), nil, nil, nil, true)
   end
-  ShowSlotTooltip(button, "LEFT_CLICK_POSTS_ITEM")
-  GameTooltip:AddLine(AuctionPrices.Text("RIGHT_CLICK_EXCLUDES_ITEM"), nil, nil, nil, true)
   GameTooltip:Show()
 end
 
@@ -91,7 +70,7 @@ local function CreateSlotButton(list)
 
   button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   button:SetScript("OnClick", OnSlotClick)
-  button:SetScript("OnEnter", OnSlotEnter)
+  button:SetScript("OnEnter", ShowSlotTooltip)
   button:SetScript("OnLeave", GameTooltip_Hide)
   button:SetScript("OnMouseWheel", function(_, delta)
     ScrollList(list.scroll, delta)

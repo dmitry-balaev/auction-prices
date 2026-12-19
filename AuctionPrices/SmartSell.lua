@@ -11,16 +11,32 @@ local PREVIEW_HEIGHT = ITEM_HEADER_HEIGHT + ITEM_HEADER_PADDING * 2
 local PREVIEW_GAP = 4
 local PREVIEW_BOTTOM_SPACE = PREVIEW_HEIGHT + PREVIEW_GAP
 local PREVIEW_TEXT_GAP = 10
-local PREVIEW_PRICE_GAP = 16
-local TOTAL_BELOW_DURATION = 12
-local DURATION_DROPDOWN_OVERFLOW = 27
+local ICON_LEFT_INSET = 18
+local HEADER_TEXT_RIGHT_INSET = 16
+local HEADER_LINE_GAP = 2
+local LOT_FRAME_WIDTH = 272
+local LOT_FRAME_LEFT = 10
+local LOT_TO_PRICE_GAP = 4
+local SUMMARY_RIGHT = 20
+local MIN_LOT_FRAME_WIDTH = 240
+local SUMMARY_AMOUNT_COPPER = 9999 * 10000 + 99 * 100 + 99
+local MIN_SECTION_GAP = 12
+local SALE_ROW_GAP = 6
+local SUMMARY_LINE_GAP = 4
+local SUMMARY_ROW_HEIGHT = 16
+local ALIGNED_LABEL_WIDTH = 93
+local MONEY_INPUT_GAP = 18
+local MONEY_INPUT_WIDTH = 190
+local PRICE_COLUMN_WIDTH = ALIGNED_LABEL_WIDTH + MONEY_INPUT_GAP + MONEY_INPUT_WIDTH
+local DURATION_DROPDOWN_GAP = 19
+local DURATION_DROPDOWN_WIDTH = 115
+local DURATION_RIGHT = ALIGNED_LABEL_WIDTH + DURATION_DROPDOWN_GAP + DURATION_DROPDOWN_WIDTH
+local DURATION_CONTROL_HEIGHT = 30
 local LEFT_TAB_OFFSET = 44
 local RIGHT_TAB_OFFSET = 8
+local EVEN_COLUMN_RATIO = 0.5
+local RIGHT_COLUMN_RATIO = EVEN_COLUMN_RATIO * 0.9
 local LIST_BACKGROUND = "auctionhouse-background-index"
-local LOT_CAPTION_SLACK = 2
-local UNCONSTRAINED_TEXT_WIDTH = 1000
-local ITEM_HEADER_SIDE_MARGINS = 24
-local TOTAL_LABEL_WIDTH = 260
 local POST_BUTTON_TEXT_PADDING = 40
 local POST_BUTTON_HEIGHT = 22
 local TAB_PADDING = 20
@@ -29,24 +45,41 @@ local TAB_ROW_OFFSET = 3
 local SMART_SELL_FRAME_KEY = "AuctionPricesSmartSell"
 
 local page
+local leftInset
+local rightInset
+local previewPanel
 local postButton
 local relevantList
+local unprofitableList
 local excludedList
-local relevantTotalLabel
+local profitableTab
+local unprofitableTab
+local excludedTab
 local itemHeader
 local headerContent
 local previewIcon
 local previewLotLabel
 local previewName
 local previewPrice
+local previewPriceInput
 local previewDeposit
 local previewDuration
+local depositRow
+local priceRow
+local depositLabel
+local priceLabel
 local previewEmptyNotice
 local smartSellTab
 local smartSellMode
 local relevantEntries = {}
+local unprofitableEntries = {}
+local excludedEntries = {}
+local showingUnprofitable = false
 local waitingForItemData = false
 local refreshQueued = false
+local shownSlotKey
+local priceEdited
+local applyingStoredPrice
 
 local function ExcludedItems()
   local excluded = {}
@@ -61,12 +94,12 @@ local function ExcludedItems()
   return excluded
 end
 
-local function NotForSaleItems(vendorSlots)
-  local items = ExcludedItems()
+local function UnprofitableItems(vendorSlots)
   local excludedPriceKeys = {}
-  for _, entry in ipairs(items) do
-    excludedPriceKeys[entry.priceKey] = true
+  for _, priceKey in ipairs(AuctionPrices.DoNotSellPriceKeys()) do
+    excludedPriceKeys[priceKey] = true
   end
+  local items = {}
   for _, slot in ipairs(vendorSlots) do
     if not excludedPriceKeys[AuctionPrices.PrimaryPriceKey(slot.itemLink)] then
       table.insert(items, slot)
@@ -75,75 +108,139 @@ local function NotForSaleItems(vendorSlots)
   return items
 end
 
-local function ShowPostButtonTooltip(owner)
-  if not owner:IsEnabled() then
-    GameTooltip:Hide()
-    return
+local function ChosenLeftList()
+  if showingUnprofitable then
+    return unprofitableList, unprofitableEntries
   end
-  AuctionPrices.ShowTextTooltip(owner, AuctionPrices.Text("POST_CURRENT_LOT"))
-end
-
-local function SetPostButtonLabel(labelKey)
-  if postButton.labelKey == labelKey then
-    return
-  end
-  postButton.labelKey = labelKey
-  postButton:SetText(AuctionPrices.Text(labelKey))
-  postButton:SetWidth(postButton:GetFontString():GetStringWidth() + POST_BUTTON_TEXT_PADDING)
+  return relevantList, relevantEntries
 end
 
 local function CanPostNow()
-  local hasLots = AuctionPrices.Posting.IsActive() or #relevantEntries > 0
-  return page:IsShown()
-    and hasLots
-    and C_AuctionHouse.IsThrottledMessageSystemReady()
-    and not AuctionPrices.Posting.IsWaitingForServer()
+  local _, entries = ChosenLeftList()
+  local hasLots = AuctionPrices.Posting.IsActive() or entries[1] ~= nil
+  return page:IsShown() and hasLots
 end
 
 local function UpdatePostButton()
   if not postButton then
     return
   end
-  local checkingPrices = AuctionPrices.Scan.IsInProgress() or AuctionPrices.BagPrices.IsChecking()
-  SetPostButtonLabel(checkingPrices and "CHECKING_PRICES" or "POST")
-  postButton:SetEnabled(not checkingPrices and CanPostNow())
-  if GameTooltip:IsOwned(postButton) then
-    ShowPostButtonTooltip(postButton)
-  end
+  postButton:SetShown(CanPostNow() and not AuctionPrices.OperationStatusText())
 end
 
-local function FitLotCaption()
-  local widestLine = 1
-  for line in AuctionPrices.Text("LOT_BEING_POSTED"):gmatch("[^\n]+") do
-    previewLotLabel:SetText(line)
-    widestLine = math.max(widestLine, previewLotLabel:GetStringWidth())
-  end
-  local captionWidth = widestLine + LOT_CAPTION_SLACK
-  previewLotLabel:SetText(AuctionPrices.Text("LOT_BEING_POSTED"))
-  previewLotLabel:SetWidth(captionWidth)
-  return captionWidth
+local function ColumnSplit()
+  return page:GetWidth() * (1 - RIGHT_COLUMN_RATIO)
 end
 
-local function FitItemHeaderContent()
-  local headerWidth = itemHeader:GetWidth()
-  if headerWidth < 1 then
+local function CenterHeaderText()
+  local textWidth = itemHeader:GetWidth() - ICON_LEFT_INSET - PREVIEW_ICON_SIZE - PREVIEW_TEXT_GAP - HEADER_TEXT_RIGHT_INSET
+  if textWidth < 1 then
     return
   end
-  local lotCaptionWidth = FitLotCaption()
-  previewName:SetWidth(UNCONSTRAINED_TEXT_WIDTH)
-  local priceWidth = previewPrice:GetStringWidth() + PREVIEW_PRICE_GAP + previewDeposit:GetStringWidth()
-  local leadWidth = lotCaptionWidth + PREVIEW_TEXT_GAP
-  local maxTextWidth = headerWidth - ITEM_HEADER_SIDE_MARGINS - leadWidth - PREVIEW_ICON_SIZE - PREVIEW_TEXT_GAP
-  local textWidth = math.min(math.max(previewName:GetStringWidth(), priceWidth), maxTextWidth)
-  previewName:SetWidth(math.max(textWidth, 1))
-  headerContent:SetWidth(leadWidth + PREVIEW_ICON_SIZE + PREVIEW_TEXT_GAP + textWidth)
+  previewLotLabel:SetWidth(textWidth)
+  previewName:SetWidth(textWidth)
+  local labelHeight = previewLotLabel:GetStringHeight()
+  local nameHeight = previewName:GetStringHeight()
+  if labelHeight < 1 then
+    labelHeight = previewLotLabel:GetLineHeight()
+  end
+  if nameHeight < 1 then
+    nameHeight = previewName:GetLineHeight()
+  end
+  previewLotLabel:ClearAllPoints()
+  previewName:ClearAllPoints()
+  previewLotLabel:SetPoint("BOTTOMLEFT", previewIcon, "RIGHT", PREVIEW_TEXT_GAP, (nameHeight + HEADER_LINE_GAP) / 2)
+  previewName:SetPoint("TOPLEFT", previewIcon, "RIGHT", PREVIEW_TEXT_GAP, -(labelHeight + HEADER_LINE_GAP) / 2)
+end
+
+local summaryAmountWidth
+local amountMeasure
+
+local function SummaryAmountWidth()
+  if summaryAmountWidth then
+    return summaryAmountWidth
+  end
+  if not amountMeasure then
+    amountMeasure = depositRow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    amountMeasure:SetText(AuctionPrices.FormatMoney(SUMMARY_AMOUNT_COPPER))
+    amountMeasure:Hide()
+  end
+  local width = amountMeasure:GetStringWidth()
+  if width > 1 then
+    summaryAmountWidth = width
+  end
+  return width
+end
+
+local function SummaryColumnWidth(panelWidth)
+  local labelWidth = math.max(depositLabel:GetStringWidth(), priceLabel:GetStringWidth())
+  local width = labelWidth + SUMMARY_LINE_GAP + SummaryAmountWidth()
+  local room = panelWidth - LOT_FRAME_LEFT - LOT_FRAME_WIDTH - LOT_TO_PRICE_GAP - PRICE_COLUMN_WIDTH - MIN_SECTION_GAP - SUMMARY_RIGHT
+  if room > labelWidth and width > room then
+    return room
+  end
+  return width
+end
+
+local function LayoutSummaryRows(width)
+  depositRow:SetWidth(width)
+  priceRow:SetWidth(width)
+  depositLabel:ClearAllPoints()
+  previewDeposit:ClearAllPoints()
+  priceLabel:ClearAllPoints()
+  previewPrice:ClearAllPoints()
+  depositLabel:SetPoint("LEFT", depositRow, "LEFT")
+  previewDeposit:SetPoint("RIGHT", depositRow, "RIGHT")
+  priceLabel:SetPoint("LEFT", priceRow, "LEFT")
+  previewPrice:SetPoint("RIGHT", priceRow, "RIGHT")
+end
+
+local function PlaceSummaryRow(row, anchor, anchorRight, panelWidth)
+  row:ClearAllPoints()
+  row:SetPoint("RIGHT", anchor, "RIGHT", (panelWidth - SUMMARY_RIGHT) - anchorRight, 0)
+end
+
+local function PlaceSaleSection()
+  if not previewPanel or not itemHeader or previewPanel:GetWidth() < 1 then
+    return
+  end
+  local panelWidth = previewPanel:GetWidth()
+  local summaryWidth = SummaryColumnWidth(panelWidth)
+  local headerWidth = LOT_FRAME_WIDTH
+  local summaryLeft = panelWidth - SUMMARY_RIGHT - summaryWidth
+  local priceX = LOT_FRAME_LEFT + headerWidth + LOT_TO_PRICE_GAP
+  if priceX + PRICE_COLUMN_WIDTH + MIN_SECTION_GAP > summaryLeft then
+    headerWidth = math.max(summaryLeft - MIN_SECTION_GAP - PRICE_COLUMN_WIDTH - LOT_TO_PRICE_GAP - LOT_FRAME_LEFT, MIN_LOT_FRAME_WIDTH)
+    priceX = math.max(LOT_FRAME_LEFT, math.min(LOT_FRAME_LEFT + headerWidth + LOT_TO_PRICE_GAP, summaryLeft - MIN_SECTION_GAP - PRICE_COLUMN_WIDTH))
+  end
+  itemHeader:ClearAllPoints()
+  itemHeader:SetWidth(headerWidth)
+  itemHeader:SetPoint("TOPLEFT", previewPanel, "TOPLEFT", LOT_FRAME_LEFT, -ITEM_HEADER_PADDING)
+  itemHeader:SetPoint("BOTTOMLEFT", previewPanel, "BOTTOMLEFT", LOT_FRAME_LEFT, ITEM_HEADER_PADDING)
+  previewPriceInput:ClearAllPoints()
+  previewPriceInput:SetPoint("LEFT", previewPanel, "LEFT", priceX, -(DURATION_CONTROL_HEIGHT + SALE_ROW_GAP) / 2)
+  previewDuration:ClearAllPoints()
+  previewDuration:SetPoint("BOTTOMLEFT", previewPriceInput, "TOPLEFT", 0, SALE_ROW_GAP)
+  LayoutSummaryRows(summaryWidth)
+  PlaceSummaryRow(depositRow, previewDuration.Dropdown, priceX + DURATION_RIGHT, panelWidth)
+  PlaceSummaryRow(priceRow, previewPriceInput.MoneyInputFrame, priceX + PRICE_COLUMN_WIDTH, panelWidth)
+  CenterHeaderText()
 end
 
 local function ShowPreviewLotArea(shown)
   itemHeader:SetShown(shown)
   previewDuration:SetShown(shown)
-  relevantTotalLabel:SetShown(shown)
+  if not shown then
+    depositRow:Hide()
+    priceRow:Hide()
+  end
   previewEmptyNotice:SetShown(not shown)
+end
+
+local function ShowStackPrice(unitPrice, quantity)
+  local stackPrice = (unitPrice or 0) * (quantity or 0)
+  local priceText = stackPrice > 0 and AuctionPrices.FormatMoney(stackPrice) or AuctionPrices.Text("UNKNOWN")
+  previewPrice:SetText(priceText)
 end
 
 local function ShowPreviewItem(itemLink, quantity)
@@ -163,16 +260,34 @@ local function ShowCurrentLotTooltip()
     return
   end
   GameTooltip:SetOwner(previewIcon, "ANCHOR_RIGHT")
+  GameTooltip.auctionPricesSkipPrice = true
   GameTooltip:SetBagItem(previewIcon.bagID, previewIcon.slotID)
+  GameTooltip.auctionPricesSkipPrice = nil
   GameTooltip:Show()
 end
 
-local function ShowPreviewLot(lot)
+local function ShowStoredPrice(slot, unitPrice)
+  local slotKey = AuctionPrices.BagSlotKey(slot)
+  if shownSlotKey ~= slotKey then
+    shownSlotKey = slotKey
+    priceEdited = false
+  end
+  if priceEdited then
+    return previewPriceInput:GetAmount()
+  end
+  if previewPriceInput:GetAmount() ~= unitPrice then
+    applyingStoredPrice = true
+    previewPriceInput:SetAmount(unitPrice)
+    applyingStoredPrice = false
+  end
+  AuctionPrices.Posting.UseUnitPrice(slotKey, unitPrice)
+  return unitPrice
+end
+
+local function ShowPreviewLot(lot, slot)
   ShowPreviewItem(lot.itemLink, lot.quantity)
-  local stackPrice = lot.unitPrice * lot.quantity
-  local priceText = stackPrice > 0 and AuctionPrices.FormatMoney(stackPrice) or AuctionPrices.Text("UNKNOWN")
-  previewPrice:SetText(AuctionPrices.Text("PRICE", priceText))
-  previewDeposit:SetText(AuctionPrices.Text("DEPOSIT", AuctionPrices.FormatMoney(lot.deposit)))
+  ShowStackPrice(ShowStoredPrice(slot, lot.unitPrice), lot.quantity)
+  previewDeposit:SetText(AuctionPrices.FormatMoney(lot.deposit))
 end
 
 local function ShowUnknownLot()
@@ -180,25 +295,57 @@ local function ShowUnknownLot()
   SetItemButtonQuality(previewIcon, nil)
   SetItemButtonCount(previewIcon, nil)
   previewName:SetText(AuctionPrices.Text("NO_ITEM"))
-  previewPrice:SetText(AuctionPrices.Text("PRICE", AuctionPrices.Text("UNKNOWN")))
-  previewDeposit:SetText(AuctionPrices.Text("DEPOSIT", AuctionPrices.Text("UNKNOWN")))
+  previewPrice:SetText(AuctionPrices.Text("UNKNOWN"))
+  previewDeposit:SetText(AuctionPrices.Text("UNKNOWN"))
+  shownSlotKey = nil
+  priceEdited = false
+  applyingStoredPrice = true
+  previewPriceInput:SetAmount(0)
+  applyingStoredPrice = false
+  AuctionPrices.Posting.ClearUnitPrice()
+end
+
+local function CurrentPreviewSlot()
+  local _, entries = ChosenLeftList()
+  return AuctionPrices.Posting.GetCurrentSlot()
+    or AuctionPrices.Posting.ChosenAmong(entries)
+    or entries[1]
+end
+
+local function RememberEnteredPrice()
+  if applyingStoredPrice or not previewPriceInput then
+    return
+  end
+  local slot = CurrentPreviewSlot()
+  if not slot then
+    return
+  end
+  priceEdited = true
+  local unitPrice = previewPriceInput:GetAmount()
+  AuctionPrices.Posting.UseUnitPrice(AuctionPrices.BagSlotKey(slot), unitPrice)
+  local lot = AuctionPrices.Posting.DescribeLot(slot)
+  if lot then
+    ShowStackPrice(unitPrice, lot.quantity)
+  end
 end
 
 local function RefreshPreview()
-  local slot = AuctionPrices.Posting.GetCurrentSlot()
-    or AuctionPrices.Posting.ChosenAmong(relevantEntries)
-    or relevantEntries[1]
+  local slot = CurrentPreviewSlot()
   AuctionPrices.ItemSlotList.Highlight(relevantList, slot)
+  AuctionPrices.ItemSlotList.Highlight(unprofitableList, slot)
   previewIcon.bagID = slot and slot.bagID
   previewIcon.slotID = slot and slot.slotID
   local lot = slot and AuctionPrices.Posting.DescribeLot(slot)
   ShowPreviewLotArea(lot ~= nil or waitingForItemData)
   if lot then
-    ShowPreviewLot(lot)
+    ShowPreviewLot(lot, slot)
   else
     ShowUnknownLot()
   end
-  FitItemHeaderContent()
+  previewPriceInput:SetShown(lot ~= nil)
+  depositRow:SetShown(lot ~= nil)
+  priceRow:SetShown(lot ~= nil)
+  PlaceSaleSection()
 end
 
 local function TotalStackValue(slots)
@@ -207,6 +354,36 @@ local function TotalStackValue(slots)
     totalValue = totalValue + AuctionPrices.GetStoredUnitPrice(slot.itemLink) * slot.stackCount
   end
   return totalValue
+end
+
+local function ShowChosenLeftList()
+  PanelTemplates_SelectTab(showingUnprofitable and unprofitableTab or profitableTab)
+  PanelTemplates_DeselectTab(showingUnprofitable and profitableTab or unprofitableTab)
+  unprofitableList.scroll:SetShown(showingUnprofitable)
+  relevantList.scroll:SetShown(not showingUnprofitable)
+  local list, entries = ChosenLeftList()
+  AuctionPrices.ItemSlotList.Show(list, entries)
+  if list.scroll:GetWidth() >= 1 then
+    return
+  end
+  C_Timer.After(0, function()
+    if not page or not page:IsShown() or not list.scroll:IsShown() then
+      return
+    end
+    local currentList, currentEntries = ChosenLeftList()
+    if currentList == list then
+      AuctionPrices.ItemSlotList.Show(currentList, currentEntries)
+    end
+  end)
+end
+
+local function SetTabTotal(tab, titleKey, entries)
+  local title = AuctionPrices.Text(titleKey)
+  if entries and entries[1] then
+    title = title .. " (" .. AuctionPrices.FormatMoney(TotalStackValue(entries)) .. ")"
+  end
+  tab:SetText(title)
+  PanelTemplates_TabResize(tab, TAB_PADDING, nil, MIN_TAB_WIDTH)
 end
 
 local function RefreshLists()
@@ -222,9 +399,12 @@ local function RefreshLists()
     end
   end
   relevantEntries = relevant
-  relevantTotalLabel:SetText(AuctionPrices.Text("TOTAL_SALE_VALUE", AuctionPrices.FormatMoney(TotalStackValue(relevant))))
-  AuctionPrices.ItemSlotList.Show(relevantList, relevant)
-  AuctionPrices.ItemSlotList.Show(excludedList, NotForSaleItems(vendorSlots))
+  unprofitableEntries = UnprofitableItems(vendorSlots)
+  excludedEntries = ExcludedItems()
+  SetTabTotal(profitableTab, "PROFITABLE_QUEUE", relevant)
+  SetTabTotal(unprofitableTab, "NOT_PROFITABLE", unprofitableEntries)
+  ShowChosenLeftList()
+  AuctionPrices.ItemSlotList.Show(excludedList, excludedEntries)
   UpdatePostButton()
   RefreshPreview()
 end
@@ -263,62 +443,83 @@ end
 local function CreateItemHeader(preview)
   itemHeader = CreateFrame("Frame", nil, preview)
   itemHeader:SetPoint("TOPLEFT", preview, "TOPLEFT", ITEM_HEADER_PADDING, -ITEM_HEADER_PADDING)
-  itemHeader:SetPoint("BOTTOMRIGHT", preview, "BOTTOM", -ITEM_HEADER_PADDING, ITEM_HEADER_PADDING)
+  itemHeader:SetPoint("BOTTOMLEFT", preview, "BOTTOMLEFT", ITEM_HEADER_PADDING, ITEM_HEADER_PADDING)
   itemHeader:SetFrameLevel(preview:GetFrameLevel() + 2)
   local headerTexture = itemHeader:CreateTexture(nil, "BACKGROUND")
   headerTexture:SetAtlas("auctionhouse-itemheaderframe")
   headerTexture:SetAllPoints()
 
   headerContent = CreateFrame("Frame", nil, itemHeader)
-  headerContent:SetPoint("CENTER")
+  headerContent:SetPoint("LEFT", itemHeader, "LEFT", ICON_LEFT_INSET, 0)
   headerContent:SetSize(PREVIEW_ICON_SIZE, PREVIEW_ICON_SIZE)
 
   previewIcon = CreateFrame("Button", nil, headerContent, "GiantItemButtonTemplate")
   previewIcon:SetSize(PREVIEW_ICON_SIZE, PREVIEW_ICON_SIZE)
   previewIcon.Icon:SetSize(PREVIEW_ICON_SIZE - 4, PREVIEW_ICON_SIZE - 4)
   previewIcon.EmptyBackground:SetAllPoints()
-  previewLotLabel = CreatePreviewText("GameFontNormal")
-  previewLotLabel:SetPoint("LEFT")
-  previewLotLabel:SetJustifyH("RIGHT")
-  previewLotLabel:SetJustifyV("MIDDLE")
-  previewLotLabel:SetWordWrap(true)
-  previewLotLabel:SetText(AuctionPrices.Text("LOT_BEING_POSTED"))
-
-  previewIcon:SetPoint("LEFT", previewLotLabel, "RIGHT", PREVIEW_TEXT_GAP, 0)
+  previewIcon:SetPoint("LEFT")
   previewIcon:RegisterForDrag()
   previewIcon:SetScript("OnDragStart", nil)
   previewIcon:SetScript("OnReceiveDrag", nil)
   previewIcon:SetScript("OnEnter", ShowCurrentLotTooltip)
   previewIcon:SetScript("OnLeave", GameTooltip_Hide)
 
+  previewLotLabel = CreatePreviewText("GameFontNormal")
+  previewLotLabel:SetPoint("TOPLEFT", previewIcon, "TOPRIGHT", PREVIEW_TEXT_GAP, 0)
+  previewLotLabel:SetWordWrap(false)
+  previewLotLabel:SetText(AuctionPrices.Text("LOT_BEING_POSTED"))
+
   previewName = CreatePreviewText("SystemFont_Shadow_Med2")
-  previewName:SetPoint("TOPLEFT", previewIcon, "TOPRIGHT", PREVIEW_TEXT_GAP, -2)
+  previewName:SetPoint("TOPLEFT", previewLotLabel, "BOTTOMLEFT", 0, 0)
+  previewName:SetPoint("BOTTOMLEFT", previewIcon, "BOTTOMRIGHT", PREVIEW_TEXT_GAP, 0)
   previewName:SetWordWrap(false)
+  itemHeader:SetScript("OnSizeChanged", CenterHeaderText)
+end
 
-  previewPrice = CreatePreviewText("GameFontNormal")
-  previewPrice:SetPoint("BOTTOMLEFT", previewIcon, "BOTTOMRIGHT", PREVIEW_TEXT_GAP, 0)
-
-  previewDeposit = CreatePreviewText("GameFontNormal")
-  previewDeposit:SetPoint("BOTTOMLEFT", previewPrice, "BOTTOMRIGHT", PREVIEW_PRICE_GAP, 0)
-  itemHeader:SetScript("OnSizeChanged", FitItemHeaderContent)
+local function CreatePriceInput(preview)
+  previewPriceInput = CreateFrame("Frame", nil, preview, "AuctionHouseAlignedPriceInputFrameTemplate")
+  previewPriceInput:SetFrameLevel(preview:GetFrameLevel() + 5)
+  previewPriceInput:SetLabel(AUCTION_HOUSE_BUYOUT_LABEL)
+  previewPriceInput:SetSubtext(AUCTION_HOUSE_PER_ITEM_LABEL)
+  previewPriceInput:SetWidth(PRICE_COLUMN_WIDTH)
+  previewPriceInput:SetOnValueChangedCallback(RememberEnteredPrice)
+  previewPriceInput:SetErrorShown(false)
+  previewPriceInput:Hide()
 end
 
 local function CreateDurationDropdown(preview)
-  local rightHalf = CreateFrame("Frame", nil, preview)
-  rightHalf:SetPoint("TOPLEFT", preview, "TOP")
-  rightHalf:SetPoint("BOTTOMRIGHT", preview, "BOTTOMRIGHT")
-
   previewDuration = CreateFrame("Frame", nil, preview, "AuctionHouseAlignedDurationTemplate")
   previewDuration:SetLabel(AUCTION_HOUSE_DURATION_LABEL)
-  previewDuration:SetPoint("CENTER", rightHalf, "CENTER", -DURATION_DROPDOWN_OVERFLOW / 2, 12)
   previewDuration:SetFrameLevel(preview:GetFrameLevel() + 5)
+  previewDuration:SetHeight(DURATION_CONTROL_HEIGHT)
+end
 
-  relevantTotalLabel = preview:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  relevantTotalLabel:SetPoint("TOP", previewDuration, "BOTTOM", DURATION_DROPDOWN_OVERFLOW / 2, -TOTAL_BELOW_DURATION)
-  relevantTotalLabel:SetWidth(TOTAL_LABEL_WIDTH)
-  relevantTotalLabel:SetJustifyH("CENTER")
-  relevantTotalLabel:SetWordWrap(false)
-  relevantTotalLabel:SetText(AuctionPrices.Text("TOTAL_SALE_VALUE", AuctionPrices.FormatMoney(0)))
+local function CreateSummaryText(parent, justify)
+  local text = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  text:SetJustifyH(justify)
+  text:SetWordWrap(false)
+  return text
+end
+
+local function CreateSummaryRow(parent)
+  local row = CreateFrame("Frame", nil, parent)
+  row:SetFrameLevel(parent:GetFrameLevel() + 5)
+  row:SetHeight(SUMMARY_ROW_HEIGHT)
+  row:Hide()
+  return row
+end
+
+local function CreateSaleSummary(preview)
+  depositRow = CreateSummaryRow(preview)
+  priceRow = CreateSummaryRow(preview)
+  depositLabel = CreateSummaryText(depositRow, "LEFT")
+  depositLabel:SetText(AuctionPrices.Text("DEPOSIT"))
+  previewDeposit = CreateSummaryText(depositRow, "RIGHT")
+  previewDeposit:SetText(AuctionPrices.Text("UNKNOWN"))
+  priceLabel = CreateSummaryText(priceRow, "LEFT")
+  priceLabel:SetText(AuctionPrices.Text("TOTAL_PRICE"))
+  previewPrice = CreateSummaryText(priceRow, "RIGHT")
+  previewPrice:SetText(AuctionPrices.Text("UNKNOWN"))
 end
 
 local function CreateEmptyNotice(preview)
@@ -332,16 +533,29 @@ local function CreateEmptyNotice(preview)
   previewEmptyNotice:Hide()
 end
 
-local function CreatePreview(parent)
-  local preview = CreateListBackground(parent)
-  preview:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
-  preview:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
-  preview:SetHeight(PREVIEW_HEIGHT)
-  preview.OnDurationUpdated = RefreshPreview
+local function PlaceColumns()
+  if not page or page:GetWidth() < 1 or not leftInset then
+    return
+  end
+  local split = ColumnSplit()
+  leftInset:SetPoint("BOTTOMRIGHT", page, "BOTTOMLEFT", split, PREVIEW_BOTTOM_SPACE)
+  rightInset:SetPoint("TOPLEFT", page, "TOPLEFT", split, LIST_TOP)
+  excludedTab:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPLEFT", PAGE_LEFT + split + RIGHT_TAB_OFFSET, SECTION_TAB_TOP)
+  PlaceSaleSection()
+end
 
-  CreateItemHeader(preview)
-  CreateDurationDropdown(preview)
-  CreateEmptyNotice(preview)
+local function CreatePreview(parent)
+  previewPanel = CreateListBackground(parent)
+  previewPanel:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
+  previewPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+  previewPanel:SetHeight(PREVIEW_HEIGHT)
+  previewPanel.OnDurationUpdated = RefreshPreview
+
+  CreateItemHeader(previewPanel)
+  CreatePriceInput(previewPanel)
+  CreateDurationDropdown(previewPanel)
+  CreateSaleSummary(previewPanel)
+  CreateEmptyNotice(previewPanel)
 end
 
 local function CreateSectionTab(parent, inset, titleKey, anchorPoint, offsetX)
@@ -351,22 +565,51 @@ local function CreateSectionTab(parent, inset, titleKey, anchorPoint, offsetX)
   tab:SetPoint("TOPLEFT", parent:GetParent(), anchorPoint, offsetX, SECTION_TAB_TOP)
   tab:SetFrameLevel(inset:GetFrameLevel() + 5)
   PanelTemplates_SelectTab(tab)
+  return tab
 end
 
-local function CreateRelevantList(parent)
-  local inset = CreateListBackground(parent)
-  inset:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, LIST_TOP)
-  inset:SetPoint("BOTTOMRIGHT", parent, "BOTTOM", 0, PREVIEW_BOTTOM_SPACE)
-  CreateSectionTab(parent, inset, "PROFITABLE_QUEUE", "TOPLEFT", PAGE_LEFT + LEFT_TAB_OFFSET)
-  relevantList = AuctionPrices.ItemSlotList.Create(inset, false)
+local function ShowLeftTab(unprofitable)
+  PlaySound(SOUNDKIT.IG_CHARACTER_INFO_TAB)
+  if showingUnprofitable == unprofitable then
+    return
+  end
+  showingUnprofitable = unprofitable
+  local _, entries = ChosenLeftList()
+  if entries[1] then
+    AuctionPrices.Posting.ChooseForSale(entries[1])
+    return
+  end
+  AuctionPrices.Posting.ClearForSale()
 end
 
-local function CreateExcludedList(parent)
-  local inset = CreateListBackground(parent)
-  inset:SetPoint("TOPLEFT", parent, "TOP", 0, LIST_TOP)
-  inset:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, PREVIEW_BOTTOM_SPACE)
-  CreateSectionTab(parent, inset, "NOT_FOR_SALE", "TOP", RIGHT_TAB_OFFSET)
-  excludedList = AuctionPrices.ItemSlotList.Create(inset, true)
+local function CreateLeftLists(parent)
+  leftInset = CreateListBackground(parent)
+  leftInset:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, LIST_TOP)
+  leftInset:SetPoint("BOTTOMRIGHT", parent, "BOTTOMLEFT", 0, PREVIEW_BOTTOM_SPACE)
+  profitableTab = CreateSectionTab(parent, leftInset, "PROFITABLE_QUEUE", "TOPLEFT", PAGE_LEFT + LEFT_TAB_OFFSET)
+  SetTabTotal(profitableTab, "PROFITABLE_QUEUE")
+  profitableTab:SetScript("OnClick", function()
+    ShowLeftTab(false)
+  end)
+  unprofitableTab = CreateFrame("Button", nil, parent, "AuctionHouseFrameTopTabTemplate")
+  unprofitableTab:SetFrameLevel(leftInset:GetFrameLevel() + 5)
+  unprofitableTab:SetPoint("TOPLEFT", profitableTab, "TOPRIGHT", TAB_ROW_OFFSET, 0)
+  SetTabTotal(unprofitableTab, "NOT_PROFITABLE")
+  unprofitableTab:SetScript("OnClick", function()
+    ShowLeftTab(true)
+  end)
+  relevantList = AuctionPrices.ItemSlotList.Create(leftInset, false)
+  unprofitableList = AuctionPrices.ItemSlotList.Create(leftInset, false)
+  unprofitableList.scroll:Hide()
+  PanelTemplates_DeselectTab(unprofitableTab)
+end
+
+local function CreateRightLists(parent)
+  rightInset = CreateListBackground(parent)
+  rightInset:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, LIST_TOP)
+  rightInset:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, PREVIEW_BOTTOM_SPACE)
+  excludedTab = CreateSectionTab(parent, rightInset, "NOT_FOR_SALE", "TOP", RIGHT_TAB_OFFSET)
+  excludedList = AuctionPrices.ItemSlotList.Create(rightInset, true)
 end
 
 local function OnPostButtonClicked()
@@ -381,10 +624,9 @@ local function CreatePostButton()
   postButton = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
   postButton:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", -6, 6)
   postButton:SetHeight(POST_BUTTON_HEIGHT)
-  SetPostButtonLabel("POST")
+  postButton:SetText(AuctionPrices.Text("POST"))
+  postButton:SetWidth(postButton:GetFontString():GetStringWidth() + POST_BUTTON_TEXT_PADDING)
   postButton:SetScript("OnClick", OnPostButtonClicked)
-  postButton:SetScript("OnEnter", ShowPostButtonTooltip)
-  postButton:SetScript("OnLeave", GameTooltip_Hide)
 end
 
 local function CreatePage()
@@ -394,14 +636,26 @@ local function CreatePage()
   page:Hide()
 
   CreatePreview(page)
-  CreateRelevantList(page)
-  CreateExcludedList(page)
+  CreateLeftLists(page)
+  CreateRightLists(page)
   CreatePostButton()
 
   page:SetScript("OnShow", function()
+    PlaceColumns()
+    AuctionPrices.BagPrices.CheckBags()
     C_Timer.After(0, RefreshLists)
   end)
-  page:SetScript("OnHide", AuctionPrices.Posting.Stop)
+  page:SetScript("OnSizeChanged", function()
+    PlaceColumns()
+    QueueRefreshLists()
+  end)
+  page:SetScript("OnHide", function()
+    shownSlotKey = nil
+    priceEdited = false
+    AuctionPrices.Posting.ClearUnitPrice()
+    AuctionPrices.Posting.Stop()
+    AuctionPrices.BagPrices.Stop()
+  end)
   AuctionHouseFrame[SMART_SELL_FRAME_KEY] = page
 end
 
@@ -486,6 +740,7 @@ AuctionPrices.ListenToEvents({
 
 AuctionPrices.Posting.SetActivityCallback(RefreshLists)
 AuctionPrices.PriceCheckChanged.Register(UpdatePostButton)
+AuctionPrices.OperationStatusChanged.Register(UpdatePostButton)
 AuctionPrices.SmartSellEnabledChanged.Register(ApplySmartSellEnabled)
 AuctionPrices.DatabaseChanged.Register(RefreshLists)
 AuctionPrices.DoNotSellChanged.Register(RefreshLists)

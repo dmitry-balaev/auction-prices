@@ -75,7 +75,14 @@
         "COPPER_PER_GOLD",
         "PanelTemplates_SetNumTabs",
         "SILVER_PER_GOLD",
-        "EditBox_ClearFocus"
+        "EditBox_ClearFocus",
+        "BankPanel",
+        "BankPanelItemButtonMixin",
+        "ITEM_CONJURED",
+        "PanelTemplates_DeselectTab",
+        "AUCTION_HOUSE_BUYOUT_LABEL",
+        "AUCTION_HOUSE_PER_ITEM_LABEL",
+        "SOUNDKIT"
     ],
     "Lua.type.weakUnionCheck": true
 }

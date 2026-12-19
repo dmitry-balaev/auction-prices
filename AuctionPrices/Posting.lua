@@ -16,14 +16,31 @@ local ITEM_LOCKED = "locked"
 local ITEM_IN_BAGS = "inBags"
 
 local postingActive = false
+local awaitingPostThrottle = false
 local queue
 local activityCallback
 local inFlight
 local inFlightGeneration = 0
 local unacknowledgedCreates = 0
 local chosenSlotKey
+local chosenUnitPriceKey
+local chosenUnitPrice
+
+local function ShowPostingStatus()
+  local postingText = AuctionPrices.Text("POSTING")
+  local throttleBusy = awaitingPostThrottle and not C_AuctionHouse.IsThrottledMessageSystemReady()
+  if inFlight or throttleBusy then
+    AuctionPrices.SetOperationStatus(postingText)
+    return
+  end
+  awaitingPostThrottle = false
+  if AuctionPrices.OperationStatusText() == postingText then
+    AuctionPrices.SetOperationStatus(nil)
+  end
+end
 
 local function NotifyActivity()
+  ShowPostingStatus()
   activityCallback()
 end
 
@@ -39,19 +56,36 @@ local function MoveChosenSlotFirst(slots)
   for index, slot in ipairs(slots) do
     if AuctionPrices.BagSlotKey(slot) == chosenSlotKey then
       table.insert(slots, 1, table.remove(slots, index))
-      return
+      return true
+    end
+  end
+  return false
+end
+
+local function ChosenUnprofitableSlot()
+  local _, vendorSlots = AuctionPrices.SellWorth.CollectCarriedSales()
+  for _, slot in ipairs(vendorSlots) do
+    if AuctionPrices.BagSlotKey(slot) == chosenSlotKey and IsPostable(slot) then
+      return slot
     end
   end
 end
 
 local function PostableSlots()
   local slots = {}
-  for _, slot in ipairs(AuctionPrices.SellWorth.CollectAuctionSlots()) do
+  local auctionSlots = AuctionPrices.SellWorth.CollectCarriedSales()
+  for _, slot in ipairs(auctionSlots) do
     if IsPostable(slot) then
       table.insert(slots, slot)
     end
   end
-  MoveChosenSlotFirst(slots)
+  if not chosenSlotKey or MoveChosenSlotFirst(slots) then
+    return slots
+  end
+  local chosenSlot = ChosenUnprofitableSlot()
+  if chosenSlot then
+    table.insert(slots, 1, chosenSlot)
+  end
   return slots
 end
 
@@ -70,6 +104,28 @@ function AuctionPrices.Posting.ChooseForSale(slot)
   chosenSlotKey = AuctionPrices.BagSlotKey(slot)
   if postingActive and not inFlight then
     queue = PostableSlots()
+  end
+  NotifyActivity()
+end
+
+function AuctionPrices.Posting.UseUnitPrice(slotKey, unitPrice)
+  chosenUnitPriceKey = slotKey
+  chosenUnitPrice = unitPrice
+end
+
+function AuctionPrices.Posting.ClearUnitPrice()
+  chosenUnitPriceKey = nil
+  chosenUnitPrice = nil
+end
+
+function AuctionPrices.Posting.ClearForSale()
+  chosenSlotKey = nil
+  if postingActive and not inFlight then
+    queue = PostableSlots()
+    if not queue[1] then
+      AuctionPrices.Posting.Stop()
+      return
+    end
   end
   NotifyActivity()
 end
@@ -112,12 +168,16 @@ function AuctionPrices.Posting.DescribeLot(slot)
   local itemLocation = ItemLocation:CreateFromBagAndSlot(slot.bagID, slot.slotID)
   local commodity = SaleStatus(itemLocation, slot.itemLink) == Enum.ItemCommodityStatus.Commodity
   local duration = tonumber(GetCVar("auctionHouseDurationDropdown"))
+  local unitPrice = AuctionPrices.GetStoredUnitPrice(slot.itemLink)
+  if chosenUnitPriceKey == AuctionPrices.BagSlotKey(slot) and chosenUnitPrice ~= nil then
+    unitPrice = chosenUnitPrice
+  end
   return {
     itemLocation = itemLocation,
     itemLink = slot.itemLink,
     quantity = itemInfo.stackCount,
     isLocked = itemInfo.isLocked,
-    unitPrice = AuctionUnitPrice(AuctionPrices.GetStoredUnitPrice(slot.itemLink)),
+    unitPrice = AuctionUnitPrice(unitPrice),
     commodity = commodity,
     duration = duration,
     deposit = AuctionDeposit(commodity, itemLocation, duration, itemInfo.stackCount),
@@ -126,10 +186,6 @@ end
 
 function AuctionPrices.Posting.IsActive()
   return postingActive
-end
-
-function AuctionPrices.Posting.IsWaitingForServer()
-  return inFlight ~= nil and inFlight.stage == STAGE_SENT
 end
 
 function AuctionPrices.Posting.GetCurrentSlot()
@@ -180,7 +236,30 @@ local function StopIfQueueEmpty()
   AuctionPrices.Posting.Stop()
 end
 
+local function NextPostableAfter(slots, postedKey)
+  local passedPostedSlot = false
+  for _, slot in ipairs(slots) do
+    if passedPostedSlot and IsPostable(slot) then
+      return slot
+    end
+    if AuctionPrices.BagSlotKey(slot) == postedKey then
+      passedPostedSlot = true
+    end
+  end
+end
+
+local function ChooseFollowingLot(postedSlot)
+  local postedKey = AuctionPrices.BagSlotKey(postedSlot)
+  local auctionSlots, vendorSlots = AuctionPrices.SellWorth.CollectCarriedSales()
+  local nextSlot = NextPostableAfter(auctionSlots, postedKey) or NextPostableAfter(vendorSlots, postedKey)
+  chosenSlotKey = nextSlot and AuctionPrices.BagSlotKey(nextSlot) or nil
+end
+
 local function CompleteInFlight()
+  if postingActive and inFlight then
+    ChooseFollowingLot(inFlight.slot)
+    queue = PostableSlots()
+  end
   inFlight = nil
   if postingActive then
     StopIfQueueEmpty()
@@ -262,15 +341,20 @@ end
 
 local function SendAuction(slot, lot)
   local countBefore = BagItemCount(lot.itemLink)
-  local needsConfirmation = PostLot(lot)
   inFlightGeneration = inFlightGeneration + 1
+  local generation = inFlightGeneration
+  awaitingPostThrottle = true
   inFlight = {
     slot = slot,
     quantity = lot.quantity,
     countBefore = countBefore,
-    generation = inFlightGeneration,
+    generation = generation,
     timeouts = 0,
   }
+  local needsConfirmation = PostLot(lot)
+  if not inFlight or inFlight.generation ~= generation then
+    return
+  end
   if needsConfirmation then
     inFlight.stage = STAGE_CONFIRM
     CachePendingPost(lot)
@@ -380,6 +464,7 @@ AuctionPrices.DoNotSellChanged.Register(RebuildQueue)
 
 local function OnAuctionHouseClosed()
   chosenSlotKey = nil
+  AuctionPrices.Posting.ClearUnitPrice()
   AuctionPrices.Posting.Stop()
 end
 
@@ -398,4 +483,5 @@ AuctionPrices.ListenToEvents({
   AUCTION_HOUSE_AUCTION_CREATED = OnAuctionCreated,
   AUCTION_HOUSE_POST_ERROR = OnPostError,
   BAG_UPDATE_DELAYED = CompleteInFlightIfItemLeftBags,
+  AUCTION_HOUSE_THROTTLED_SYSTEM_READY = ShowPostingStatus,
 })

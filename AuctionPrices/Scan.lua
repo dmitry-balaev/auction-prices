@@ -12,9 +12,7 @@ local REPLICATE_ITEM_ID_INDEX = 17
 local REPLICATE_ITEM_DATA_READY_INDEX = 18
 
 local scanInProgress = false
-local waitingForAuctionList = false
 local scanGeneration = 0
-local scanStatusCallback
 local lastShownProcessingPercent
 
 local pendingItemDataCallbacks = {}
@@ -67,7 +65,7 @@ local function ReportProcessingPercent(processedCount, auctionCount)
     return
   end
   lastShownProcessingPercent = percent
-  scanStatusCallback(AuctionPrices.Text("PROCESSING_LOTS", percent))
+  AuctionPrices.SetOperationStatus(AuctionPrices.Text("PROCESSING_LOTS", percent))
 end
 
 local function IsCurrentScan(generationToken)
@@ -79,8 +77,16 @@ local function SecondsUntilNextScan()
   return math.max(SCAN_COOLDOWN_SECONDS - (time() - lastAttemptTime), 0)
 end
 
+local function StoreCheapestUnitPrice(collectedPrices, priceKeys, unitPrice)
+  for _, priceKey in ipairs(priceKeys) do
+    local cheapestUnitPrice = collectedPrices[priceKey]
+    if not cheapestUnitPrice or unitPrice < cheapestUnitPrice then
+      collectedPrices[priceKey] = unitPrice
+    end
+  end
+end
+
 local function FinishScan(collectedPrices)
-  waitingForAuctionList = false
   if not scanInProgress then
     return
   end
@@ -90,17 +96,8 @@ local function FinishScan(collectedPrices)
   if collectedPrices and next(collectedPrices) then
     AuctionPrices.ReplaceStoredPrices(collectedPrices, time())
   end
-  scanStatusCallback(nil)
+  AuctionPrices.SetOperationStatus(nil)
   AuctionPrices.PriceCheckChanged.Notify()
-end
-
-local function StoreCheapestUnitPrice(collectedPrices, priceKeys, unitPrice)
-  for _, priceKey in ipairs(priceKeys) do
-    local cheapestUnitPrice = collectedPrices[priceKey]
-    if not cheapestUnitPrice or unitPrice < cheapestUnitPrice then
-      collectedPrices[priceKey] = unitPrice
-    end
-  end
 end
 
 local function ReadBuyoutAuction(replicateIndex)
@@ -195,7 +192,6 @@ local function ProcessAuctionBatch(scan, firstAuctionIndex)
 end
 
 local function ProcessReplicateList()
-  waitingForAuctionList = false
   local auctionCount = C_AuctionHouse.GetNumReplicateItems()
   if auctionCount == 0 then
     FinishScan()
@@ -225,16 +221,8 @@ end
 
 replicateEventFrame:SetScript("OnEvent", OnReplicateEvent)
 
-function AuctionPrices.Scan.SetStatusCallback(callback)
-  scanStatusCallback = callback
-end
-
 function AuctionPrices.Scan.IsInProgress()
   return scanInProgress
-end
-
-function AuctionPrices.Scan.IsWaitingForAuctionList()
-  return waitingForAuctionList
 end
 
 function AuctionPrices.Scan.CanStart()
@@ -249,10 +237,9 @@ end
 function AuctionPrices.Scan.Start()
   scanGeneration = scanGeneration + 1
   scanInProgress = true
-  waitingForAuctionList = true
   AuctionPrices.BagPrices.Stop()
   AuctionPrices.GetRealmPriceDatabase().lastAttempt = time()
-  scanStatusCallback(AuctionPrices.Text("RECEIVING_LOTS"))
+  AuctionPrices.SetOperationStatus(AuctionPrices.Text("RECEIVING_LOTS"))
   AuctionPrices.PriceCheckChanged.Notify()
 
   replicateEventFrame:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")

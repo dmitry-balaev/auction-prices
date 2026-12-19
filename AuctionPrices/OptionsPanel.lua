@@ -10,11 +10,13 @@ local PRICE_DIFFERENCE_ROWS = {
   {
     sliderName = "AuctionPricesUnderSilverSlider",
     settingKey = "priceDifferenceUnderSilver",
+    ignoreSettingKey = "ignoreCopperProfit",
     coinIcon = COPPER_ICON,
   },
   {
     sliderName = "AuctionPricesUnderGoldSlider",
     settingKey = "priceDifferenceUnderGold",
+    ignoreSettingKey = "ignoreSilverProfit",
     coinIcon = SILVER_ICON,
   },
   {
@@ -24,19 +26,23 @@ local PRICE_DIFFERENCE_ROWS = {
     showRange = true,
   },
 }
-local PRICE_DIFFERENCE_ROW_GAP = -8
+local PRICE_DIFFERENCE_ROW_GAP = -16
 local PRICE_DIFFERENCE_RANGE_OFFSET = -6
+local PRICE_DIFFERENCE_CONTROL_GAP = 28
+local IGNORE_PROFIT_SCALE = 0.9
 
 local PANEL_WIDTH = 560
-local PANEL_HEIGHT = 720
+local PANEL_HEIGHT = 800
 local PANEL_PADDING = 16
 local SECTION_INDENT = 20
+local SECTION_DESCRIPTION_GAP = -8
 local CONTROL_COLUMN_OFFSET = 250
 local ACTION_BUTTON_WIDTH = 160
 local ACTION_BUTTON_HEIGHT = 22
 
 local ENABLED_LABEL_FONT = "GameFontNormal"
 local DISABLED_LABEL_FONT = "GameFontDisable"
+local SECONDS_PER_DAY = 24 * 60 * 60
 
 local lastScanLabel
 local priceCountLabel
@@ -46,13 +52,47 @@ local clearDoNotSellButton
 local smartSellCheckbox
 local sellWorthCheckbox
 local lastPriceDifferenceLabel
+local lastSmartSellLabel
+
+local function StartOfLocalDay(timestamp)
+  local calendar = date("*t", timestamp)
+  calendar.hour = 0
+  calendar.min = 0
+  calendar.sec = 0
+  return time(calendar)
+end
+
+local function DaysAgo(timestamp)
+  local elapsedDays = (StartOfLocalDay(time()) - StartOfLocalDay(timestamp)) / SECONDS_PER_DAY
+  return math.floor(elapsedDays + 0.5)
+end
+
+local function DaysAgoText(daysAgo)
+  local lastTwoDigits = daysAgo % 100
+  local lastDigit = daysAgo % 10
+  if lastDigit == 1 and lastTwoDigits ~= 11 then
+    return AuctionPrices.Text("DAY_AGO", daysAgo)
+  end
+  if lastDigit >= 2 and lastDigit <= 4 and (lastTwoDigits < 12 or lastTwoDigits > 14) then
+    return AuctionPrices.Text("DAYS_AGO_FEW", daysAgo)
+  end
+  return AuctionPrices.Text("DAYS_AGO_MANY", daysAgo)
+end
+
+local function LastScanAgeText(lastScanTime)
+  local daysAgo = DaysAgo(lastScanTime)
+  if daysAgo <= 0 then
+    return AuctionPrices.Text("TODAY")
+  end
+  return DaysAgoText(daysAgo)
+end
 
 local function LastScanText()
   local lastScanTime = AuctionPrices.GetRealmPriceDatabase().lastScan
   if not lastScanTime then
     return AuctionPrices.Text("LAST_SCAN_TIME", AuctionPrices.Text("NEVER"))
   end
-  return AuctionPrices.Text("LAST_SCAN_TIME", date("%d-%m-%Y %H:%M", lastScanTime))
+  return AuctionPrices.Text("LAST_SCAN_TIME", LastScanAgeText(lastScanTime))
 end
 
 local function PercentText(percent)
@@ -65,9 +105,21 @@ local function NearestPriceDifference(value)
   return math.min(PRICE_DIFFERENCE_MAX, math.max(PRICE_DIFFERENCE_MIN, percent))
 end
 
+local function ProfitIgnored(row)
+  local settingKey = row.ignoreSettingKey
+  if not settingKey then
+    return false
+  end
+  return AuctionPrices.GetSellWorthSettings()[settingKey]
+end
+
+local function ProfitLabelActive(row)
+  return row.slider:IsEnabled() and not ProfitIgnored(row)
+end
+
 local function PriceDifferenceLabelText(row, percent)
   local percentText = PercentText(percent)
-  if row.slider:IsEnabled() then
+  if ProfitLabelActive(row) then
     percentText = WHITE_FONT_COLOR:WrapTextInColorCode(percentText)
   end
   return AuctionPrices.Text("PROFIT_IN") .. " " .. row.coinIcon .. " — " .. percentText
@@ -77,27 +129,29 @@ local function ShowPriceDifference(row, percent)
   row.label:SetText(PriceDifferenceLabelText(row, percent))
 end
 
+local function SetIgnoreProfitFont(caption, font)
+  caption:SetFontObject(font)
+  caption:SetTextScale(IGNORE_PROFIT_SCALE)
+end
+
 local function SetSellWorthControlsEnabled(enabled)
   local textShade = enabled and 1 or 0.5
   for _, row in ipairs(PRICE_DIFFERENCE_ROWS) do
-    row.label:SetFontObject(enabled and ENABLED_LABEL_FONT or DISABLED_LABEL_FONT)
     if enabled then
       row.slider:Enable()
     else
       row.slider:Disable()
     end
+    row.label:SetFontObject(ProfitLabelActive(row) and ENABLED_LABEL_FONT or DISABLED_LABEL_FONT)
     if row.showRange then
       _G[row.slider:GetName() .. "Low"]:SetTextColor(textShade, textShade, textShade)
       _G[row.slider:GetName() .. "High"]:SetTextColor(textShade, textShade, textShade)
     end
+    if row.ignoreCheckbox then
+      row.ignoreCheckbox:SetEnabled(enabled)
+      SetIgnoreProfitFont(row.ignoreLabel, enabled and ENABLED_LABEL_FONT or DISABLED_LABEL_FONT)
+    end
   end
-end
-
-local function RefreshDatabaseSection()
-  local storedPriceCount = AuctionPrices.CountStoredPrices()
-  lastScanLabel:SetText(LastScanText())
-  priceCountLabel:SetText(AuctionPrices.Text("STORED_RECORD_COUNT", storedPriceCount))
-  clearDatabaseButton:SetEnabled(storedPriceCount > 0)
 end
 
 local function RefreshSellWorthSection()
@@ -110,20 +164,34 @@ local function RefreshSellWorthSection()
       row.slider:SetValue(percent)
     end
     ShowPriceDifference(row, percent)
+    if row.ignoreCheckbox then
+      local coveredBySilver = row.ignoreSettingKey == "ignoreCopperProfit" and sellWorthSettings.ignoreSilverProfit
+      row.ignoreCheckbox:SetShown(not coveredBySilver)
+      row.ignoreLabel:SetShown(not coveredBySilver)
+      row.ignoreCheckbox:SetChecked(sellWorthSettings[row.ignoreSettingKey])
+    end
   end
 end
 
 local function RefreshSmartSellSection()
-  local excludedItemCount = AuctionPrices.CountDoNotSell()
   smartSellCheckbox:SetChecked(AuctionPrices.GetSmartSellSettings().enabled)
-  doNotSellCountLabel:SetText(AuctionPrices.Text("NOT_FOR_SALE_COUNT", excludedItemCount))
+end
+
+local function RefreshDatabaseSection()
+  local storedPriceCount = AuctionPrices.CountStoredPrices()
+  lastScanLabel:SetText(LastScanText())
+  priceCountLabel:SetText(AuctionPrices.Text("STORED_RECORD_COUNT", storedPriceCount))
+  clearDatabaseButton:SetEnabled(storedPriceCount > 0)
+
+  local excludedItemCount = AuctionPrices.CountDoNotSell()
+  doNotSellCountLabel:SetText(AuctionPrices.Text("STORED_RECORD_COUNT", excludedItemCount))
   clearDoNotSellButton:SetEnabled(excludedItemCount > 0)
 end
 
 local function RefreshOptionsPanel()
-  RefreshDatabaseSection()
   RefreshSellWorthSection()
   RefreshSmartSellSection()
+  RefreshDatabaseSection()
 end
 
 local function OnSmartSellCheckboxClicked(checkbox)
@@ -132,6 +200,10 @@ end
 
 local function OnSellWorthCheckboxClicked(checkbox)
   AuctionPrices.ChangeSellWorthSetting("enabled", checkbox:GetChecked())
+end
+
+local function OnIgnoreProfitClicked(checkbox)
+  AuctionPrices.ChangeSellWorthSetting(checkbox.settingKey, checkbox:GetChecked())
 end
 
 local function OnPriceDifferenceChanged(slider, value)
@@ -154,9 +226,9 @@ local function CreateText(parent, font, text)
   return label
 end
 
-local function CreateSectionDescription(parent, header, textKey)
+local function CreateSectionDescription(parent, anchor, textKey, offsetX, offsetY)
   local description = CreateText(parent, "GameFontHighlightSmall", AuctionPrices.Text(textKey))
-  description:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
+  description:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", offsetX or 0, offsetY or SECTION_DESCRIPTION_GAP)
   description:SetWidth(PANEL_WIDTH - PANEL_PADDING * 2)
   description:SetWordWrap(true)
   description:SetSpacing(2)
@@ -199,31 +271,14 @@ local function CreateHeader(parent)
   divider:SetPoint("TOPRIGHT", -12, -46)
 end
 
-local function CreateDatabaseSection(parent)
-  local databaseHeader = CreateText(parent, "GameFontHighlightLarge", AuctionPrices.Text("DATABASE"))
-  databaseHeader:SetPoint("TOPLEFT", PANEL_PADDING, -62)
-  local databaseDescription = CreateSectionDescription(parent, databaseHeader, "SAVED_PRICES_COMPARE_VENDOR")
-
-  lastScanLabel = CreateText(parent, "GameFontNormal")
-  lastScanLabel:SetPoint("TOPLEFT", databaseDescription, "BOTTOMLEFT", SECTION_INDENT, -12)
-
-  priceCountLabel = CreateText(parent, "GameFontNormal")
-  priceCountLabel:SetPoint("TOPLEFT", lastScanLabel, "BOTTOMLEFT", 0, -6)
-
-  clearDatabaseButton = CreateActionButton(parent, "CLEAR_DATABASE", AuctionPrices.ClearStoredPrices)
-  clearDatabaseButton:SetPoint("TOPLEFT", priceCountLabel, "BOTTOMLEFT", 0, -12)
-end
-
 local function CreatePriceDifferenceSlider(parent, row, label)
   local slider = CreateFrame("Slider", row.sliderName, parent, "OptionsSliderTemplate")
-  slider:SetPoint("LEFT", label, "LEFT", CONTROL_COLUMN_OFFSET, 0)
+  slider:SetPoint("LEFT", label, "RIGHT", PRICE_DIFFERENCE_CONTROL_GAP, 0)
   slider.Text:Hide()
   slider:SetWidth(PRICE_DIFFERENCE_SLIDER_WIDTH)
   slider:SetMinMaxValues(PRICE_DIFFERENCE_MIN, PRICE_DIFFERENCE_MAX)
   slider:SetValueStep(PRICE_DIFFERENCE_STEP)
-  if slider.SetObeyStepOnDrag then
-    slider:SetObeyStepOnDrag(true)
-  end
+  slider:SetObeyStepOnDrag(true)
   local lowLabel = _G[slider:GetName() .. "Low"]
   local highLabel = _G[slider:GetName() .. "High"]
   if row.showRange then
@@ -242,22 +297,47 @@ local function CreatePriceDifferenceSlider(parent, row, label)
   return slider
 end
 
+local function CreateIgnoreProfitCheckbox(parent, row)
+  local checkbox = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+  checkbox:SetPoint("LEFT", row.slider, "RIGHT", PRICE_DIFFERENCE_CONTROL_GAP, 0)
+  checkbox:SetScale(IGNORE_PROFIT_SCALE)
+  checkbox.Text:SetText("")
+  checkbox.settingKey = row.ignoreSettingKey
+  checkbox:SetScript("OnClick", OnIgnoreProfitClicked)
+  local caption = CreateText(parent, ENABLED_LABEL_FONT, AuctionPrices.Text("DO_NOT_COUNT_AS_PROFITABLE"))
+  SetIgnoreProfitFont(caption, ENABLED_LABEL_FONT)
+  caption:SetPoint("LEFT", checkbox, "RIGHT", 2, 0)
+  row.ignoreCheckbox = checkbox
+  row.ignoreLabel = caption
+end
+
 local function CreateSellWorthSection(parent)
   local sellWorthHeader = CreateText(parent, "GameFontHighlightLarge", AuctionPrices.Text("AUCTION_PROFITABILITY"))
-  sellWorthHeader:SetPoint("TOPLEFT", clearDatabaseButton, "BOTTOMLEFT", -SECTION_INDENT, -22)
+  sellWorthHeader:SetPoint("TOPLEFT", PANEL_PADDING, -62)
   local sellWorthDescription = CreateSectionDescription(parent, sellWorthHeader, "VENDOR_SALE_ICON")
 
   local enableLabel = CreateText(parent, ENABLED_LABEL_FONT, AuctionPrices.Text("ENABLE"))
   enableLabel:SetPoint("TOPLEFT", sellWorthDescription, "BOTTOMLEFT", SECTION_INDENT, -14)
   sellWorthCheckbox = CreateCheckbox(parent, enableLabel, OnSellWorthCheckboxClicked)
 
-  local previousRow = enableLabel
-  local rowGap = -16
+  local priceDifferenceNote = CreateText(parent, "GameFontHighlightSmall", AuctionPrices.Text("UNPROFITABLE_PRICE_DIFFERENCE"))
+  priceDifferenceNote:SetPoint("TOPLEFT", enableLabel, "BOTTOMLEFT", 0, -14)
+  priceDifferenceNote:SetWidth(PANEL_WIDTH - PANEL_PADDING * 2 - SECTION_INDENT)
+  priceDifferenceNote:SetWordWrap(true)
+  priceDifferenceNote:SetSpacing(2)
+  local descriptionGray = 0.75
+  priceDifferenceNote:SetTextColor(descriptionGray, descriptionGray, descriptionGray)
+
+  local previousRow = priceDifferenceNote
+  local rowGap = -14
   for _, row in ipairs(PRICE_DIFFERENCE_ROWS) do
     local label = CreateText(parent, ENABLED_LABEL_FONT, AuctionPrices.Text("PROFIT_IN") .. " " .. row.coinIcon)
     label:SetPoint("TOPLEFT", previousRow, "BOTTOMLEFT", 0, rowGap)
     row.label = label
     row.slider = CreatePriceDifferenceSlider(parent, row, label)
+    if row.ignoreSettingKey then
+      CreateIgnoreProfitCheckbox(parent, row)
+    end
     previousRow = label
     lastPriceDifferenceLabel = label
     rowGap = PRICE_DIFFERENCE_ROW_GAP
@@ -272,11 +352,29 @@ local function CreateSmartSellSection(parent)
   local enableLabel = CreateText(parent, ENABLED_LABEL_FONT, AuctionPrices.Text("ENABLE"))
   enableLabel:SetPoint("TOPLEFT", smartSellDescription, "BOTTOMLEFT", SECTION_INDENT, -14)
   smartSellCheckbox = CreateCheckbox(parent, enableLabel, OnSmartSellCheckboxClicked)
+  lastSmartSellLabel = enableLabel
+end
+
+local function CreateDatabaseSection(parent)
+  local databaseHeader = CreateText(parent, "GameFontHighlightLarge", AuctionPrices.Text("DATABASE"))
+  databaseHeader:SetPoint("TOPLEFT", lastSmartSellLabel, "BOTTOMLEFT", -SECTION_INDENT, -22)
+  local databaseDescription = CreateSectionDescription(parent, databaseHeader, "SAVED_PRICES_COMPARE_VENDOR")
+
+  lastScanLabel = CreateText(parent, "GameFontNormal")
+  lastScanLabel:SetPoint("TOPLEFT", databaseDescription, "BOTTOMLEFT", SECTION_INDENT, -12)
+
+  priceCountLabel = CreateText(parent, "GameFontNormal")
+  priceCountLabel:SetPoint("TOPLEFT", lastScanLabel, "BOTTOMLEFT", 0, -6)
+
+  clearDatabaseButton = CreateActionButton(parent, "CLEAR_DATABASE", AuctionPrices.ClearStoredPrices)
+  clearDatabaseButton:SetPoint("TOPLEFT", priceCountLabel, "BOTTOMLEFT", 0, -12)
+
+  local notForSaleDescription = CreateSectionDescription(parent, clearDatabaseButton, "EXCLUDED_FROM_AUCTION_SALE", -SECTION_INDENT, -16)
 
   doNotSellCountLabel = CreateText(parent, "GameFontNormal")
-  doNotSellCountLabel:SetPoint("TOPLEFT", enableLabel, "BOTTOMLEFT", 0, -16)
+  doNotSellCountLabel:SetPoint("TOPLEFT", notForSaleDescription, "BOTTOMLEFT", SECTION_INDENT, -12)
 
-  clearDoNotSellButton = CreateActionButton(parent, "CLEAR_LIST", AuctionPrices.ClearDoNotSell)
+  clearDoNotSellButton = CreateActionButton(parent, "CLEAR_DATABASE", AuctionPrices.ClearDoNotSell)
   clearDoNotSellButton:SetPoint("TOPLEFT", doNotSellCountLabel, "BOTTOMLEFT", 0, -12)
 end
 
@@ -286,14 +384,14 @@ function AuctionPrices.SetupOptionsPanel()
   optionsPanel:SetSize(PANEL_WIDTH, PANEL_HEIGHT)
 
   CreateHeader(optionsPanel)
-  CreateDatabaseSection(optionsPanel)
   CreateSellWorthSection(optionsPanel)
   CreateSmartSellSection(optionsPanel)
+  CreateDatabaseSection(optionsPanel)
 
   optionsPanel:SetScript("OnShow", RefreshOptionsPanel)
   RefreshOptionsPanel()
   AuctionPrices.DatabaseChanged.Register(RefreshDatabaseSection)
-  AuctionPrices.DoNotSellChanged.Register(RefreshSmartSellSection)
+  AuctionPrices.DoNotSellChanged.Register(RefreshDatabaseSection)
   AuctionPrices.SellWorthSettingsChanged.Register(RefreshSellWorthSection)
   AuctionPrices.SmartSellEnabledChanged.Register(RefreshSmartSellSection)
 

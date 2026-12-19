@@ -1,18 +1,17 @@
 AuctionPrices.Tooltips = {}
 
-local function StackSize(stackCount)
-  if not stackCount or stackCount < 1 then
-    return 1
-  end
-  return stackCount
-end
-
 local function ShowAuctionPrice(tooltip, itemLink, stackCount)
-  if not itemLink or not itemLink:find("item:", 1, true) or AuctionPrices.ItemLinkIsSoulbound(itemLink) then
+  if tooltip.auctionPricesSkipPrice then
+    return
+  end
+  if not itemLink or not itemLink:find("item:", 1, true) then
+    return
+  end
+  if AuctionPrices.ItemLinkIsSoulbound(itemLink) or AuctionPrices.IsConjuredItem(itemLink) then
     return
   end
   local unitPrice = AuctionPrices.GetStoredUnitPrice(itemLink)
-  local priceText = unitPrice and AuctionPrices.FormatMoney(unitPrice * StackSize(stackCount)) or AuctionPrices.Text("UNKNOWN")
+  local priceText = unitPrice and AuctionPrices.FormatMoney(unitPrice * AuctionPrices.StackCount(stackCount)) or AuctionPrices.Text("UNKNOWN")
   tooltip:AddLine(WHITE_FONT_COLOR:WrapTextInColorCode(AuctionPrices.Text("AUCTION_PRICE") .. " " .. priceText))
   if tooltip:IsShown() then
     tooltip:Show()

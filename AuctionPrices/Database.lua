@@ -4,6 +4,41 @@ local GEAR_ITEM_CLASSES = {
   [Enum.ItemClass.Profession] = true,
 }
 
+-- Forever stores a random suffix as bonus IDs after this field. A ContentTuning
+-- modifier on the same link changes with the dungeon and is not part of the price.
+local BONUS_COUNT_FIELD = 13
+local PREVIEW_BONUS_ID = "3524"
+
+local function SuffixBonuses(itemLink)
+  local linkBody = itemLink:match("item:([^|]+)")
+  if not linkBody then
+    return
+  end
+  local fields = {}
+  for field in (linkBody .. ":"):gmatch("([^:]*):") do
+    table.insert(fields, field)
+  end
+  local bonusCount = tonumber(fields[BONUS_COUNT_FIELD]) or 0
+  if bonusCount <= 0 then
+    return
+  end
+  local bonusIDs = {}
+  for index = BONUS_COUNT_FIELD + 1, BONUS_COUNT_FIELD + bonusCount do
+    local bonusID = fields[index]
+    if bonusID and bonusID ~= "" and bonusID ~= PREVIEW_BONUS_ID then
+      table.insert(bonusIDs, bonusID)
+    end
+  end
+  if not bonusIDs[1] then
+    return
+  end
+  return table.concat(bonusIDs, ":")
+end
+
+function AuctionPrices.LinkHasRandomSuffix(itemLink)
+  return SuffixBonuses(itemLink) ~= nil
+end
+
 AuctionPrices.DatabaseChanged = AuctionPrices.CreateNotifier()
 AuctionPrices.DoNotSellChanged = AuctionPrices.CreateNotifier()
 
@@ -39,6 +74,10 @@ function AuctionPrices.PriceKeysForItemLink(itemLink)
   if itemLevel and itemLevel > 0 then
     table.insert(priceKeys, 1, itemID .. ":" .. itemLevel)
   end
+  local suffixBonuses = SuffixBonuses(itemLink)
+  if suffixBonuses then
+    table.insert(priceKeys, 1, priceKeys[1] .. ":" .. suffixBonuses)
+  end
   return priceKeys
 end
 
@@ -48,7 +87,11 @@ end
 
 function AuctionPrices.GetStoredUnitPrice(itemLink)
   local prices = AuctionPrices.GetRealmPriceDatabase().prices
-  for _, priceKey in ipairs(AuctionPrices.PriceKeysForItemLink(itemLink)) do
+  local priceKeys = AuctionPrices.PriceKeysForItemLink(itemLink)
+  if SuffixBonuses(itemLink) then
+    return prices[priceKeys[1]]
+  end
+  for _, priceKey in ipairs(priceKeys) do
     if prices[priceKey] then
       return prices[priceKey]
     end
@@ -95,7 +138,13 @@ local function RealmDoNotSellList()
 end
 
 function AuctionPrices.IsDoNotSell(itemLink)
-  return RealmDoNotSellList()[AuctionPrices.PrimaryPriceKey(itemLink)] == true
+  local doNotSell = RealmDoNotSellList()
+  for _, priceKey in ipairs(AuctionPrices.PriceKeysForItemLink(itemLink)) do
+    if doNotSell[priceKey] then
+      return true
+    end
+  end
+  return false
 end
 
 function AuctionPrices.AddDoNotSell(itemLink)
@@ -110,10 +159,6 @@ function AuctionPrices.RemoveDoNotSellKey(priceKey)
   end
   doNotSell[priceKey] = nil
   AuctionPrices.DoNotSellChanged.Notify()
-end
-
-function AuctionPrices.RemoveDoNotSell(itemLink)
-  AuctionPrices.RemoveDoNotSellKey(AuctionPrices.PrimaryPriceKey(itemLink))
 end
 
 function AuctionPrices.DoNotSellPriceKeys()

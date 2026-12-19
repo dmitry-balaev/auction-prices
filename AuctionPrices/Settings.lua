@@ -4,6 +4,8 @@ local DEFAULTS_BY_GROUP = {
     priceDifferenceUnderSilver = 30,
     priceDifferenceUnderGold = 15,
     priceDifferenceOverGold = 5,
+    ignoreCopperProfit = false,
+    ignoreSilverProfit = false,
   },
   smartSell = {
     enabled = false,
@@ -17,6 +19,12 @@ local function SettingsGroup(groupName)
   local settings = AUCTION_PRICES_DB.settings[groupName] or {}
   AUCTION_PRICES_DB.settings[groupName] = settings
   return settings
+end
+
+local function KeepSmallerProfitIgnored(settings)
+  if settings.ignoreSilverProfit then
+    settings.ignoreCopperProfit = true
+  end
 end
 
 function AuctionPrices.InitializeSettings()
@@ -33,6 +41,7 @@ function AuctionPrices.InitializeSettings()
       end
     end
   end
+  KeepSmallerProfitIgnored(SettingsGroup("sellWorth"))
 end
 
 function AuctionPrices.ResetSettings()
@@ -55,7 +64,13 @@ function AuctionPrices.GetSmartSellSettings()
 end
 
 function AuctionPrices.ChangeSellWorthSetting(key, value)
-  AuctionPrices.GetSellWorthSettings()[key] = value
+  local settings = AuctionPrices.GetSellWorthSettings()
+  settings[key] = value
+  if key == "ignoreCopperProfit" and not value then
+    settings.ignoreSilverProfit = false
+  else
+    KeepSmallerProfitIgnored(settings)
+  end
   AuctionPrices.SellWorthSettingsChanged.Notify()
 end
 

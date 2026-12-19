@@ -61,23 +61,23 @@ local function HideVendorIcon(button)
   end
 end
 
-local function MarkButton(button, containerItemInfo)
+local function MarkButton(button, containerItemInfo, bagID, slotID)
   local itemLink = containerItemInfo.hyperlink
-  if AuctionPrices.IsDoNotSell(itemLink) then
-    HideVendorIcon(button)
-    return
-  end
-  local bestSale = AuctionPrices.SellWorth.BestSale(containerItemInfo)
+  local bestSale = AuctionPrices.SellWorth.BestSale(containerItemInfo, bagID, slotID)
   if bestSale == Sale.Unknown then
     HideVendorIcon(button)
     AuctionPrices.SellWorth.RequestItemData(itemLink)
     return
   end
-  if bestSale == Sale.Vendor then
+  if bestSale == Sale.VendorOnly then
     ShowVendorIcon(button)
-  else
-    HideVendorIcon(button)
+    return
   end
+  if AuctionPrices.IsDoNotSell(itemLink) or bestSale ~= Sale.Vendor then
+    HideVendorIcon(button)
+    return
+  end
+  ShowVendorIcon(button)
 end
 
 local function BagIDInRange(bagID, firstBagID, lastBagID)
@@ -116,16 +116,16 @@ local function MarkableContainerItem(button)
   if not AuctionPrices.IsCarriedBag(bagID) and not IsBankBag(bagID) then
     return
   end
-  return C_Container.GetContainerItemInfo(bagID, slotID)
+  return C_Container.GetContainerItemInfo(bagID, slotID), bagID, slotID
 end
 
 local function UpdateButton(button)
-  local containerItemInfo = MarkableContainerItem(button)
+  local containerItemInfo, bagID, slotID = MarkableContainerItem(button)
   if not containerItemInfo or not AuctionPrices.GetSellWorthSettings().enabled then
     HideVendorIcon(button)
     return
   end
-  MarkButton(button, containerItemInfo)
+  MarkButton(button, containerItemInfo, bagID, slotID)
 end
 
 local function UpdateBagFrame(frame)
@@ -151,7 +151,7 @@ local function UpdateBankPanel()
   end
 end
 
-function AuctionPrices.RefreshBagIcons()
+local function RefreshBagIcons()
   for _, frame in ContainerFrameUtil_EnumerateContainerFrames() do
     UpdateBagFrame(frame)
   end
@@ -165,7 +165,7 @@ local function QueueRefresh()
   refreshQueued = true
   C_Timer.After(0, function()
     refreshQueued = false
-    AuctionPrices.RefreshBagIcons()
+    RefreshBagIcons()
   end)
 end
 
@@ -222,9 +222,9 @@ function AuctionPrices.Bags.Install()
     PLAYER_REGEN_ENABLED = QueueRefresh,
   })
   AuctionPrices.SellWorth.ItemDataLoaded.Register(QueueRefresh)
-  AuctionPrices.RefreshBagIcons()
+  RefreshBagIcons()
 end
 
-AuctionPrices.DatabaseChanged.Register(AuctionPrices.RefreshBagIcons)
-AuctionPrices.DoNotSellChanged.Register(AuctionPrices.RefreshBagIcons)
-AuctionPrices.SellWorthSettingsChanged.Register(AuctionPrices.RefreshBagIcons)
+AuctionPrices.DatabaseChanged.Register(RefreshBagIcons)
+AuctionPrices.DoNotSellChanged.Register(RefreshBagIcons)
+AuctionPrices.SellWorthSettingsChanged.Register(RefreshBagIcons)

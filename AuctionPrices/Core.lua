@@ -1,7 +1,7 @@
 local CHAT_PREFIX = "|cff33ff99AuctionPrices:|r "
-local GOLD_ICON = "|TInterface\\MoneyFrame\\UI-GoldIcon:12:12:2:0|t"
-local SILVER_ICON = "|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:2:0|t"
-local COPPER_ICON = "|TInterface\\MoneyFrame\\UI-CopperIcon:12:12:2:0|t"
+local GOLD_ICON = "|TInterface\\MoneyFrame\\UI-GoldIcon:14:14:2:0|t"
+local SILVER_ICON = "|TInterface\\MoneyFrame\\UI-SilverIcon:14:14:2:0|t"
+local COPPER_ICON = "|TInterface\\MoneyFrame\\UI-CopperIcon:14:14:2:0|t"
 local STALE_SCAN_SECONDS = 3 * 24 * 60 * 60
 
 local NOT_SOULBOUND_BIND_TYPES = {
@@ -55,8 +55,23 @@ function AuctionPrices.ShowTextTooltip(owner, text, red, green, blue)
   GameTooltip:Show()
 end
 
+local operationStatusText
+
+function AuctionPrices.SetOperationStatus(text)
+  if operationStatusText == text then
+    return
+  end
+  operationStatusText = text
+  AuctionPrices.OperationStatusChanged.Notify()
+end
+
+function AuctionPrices.OperationStatusText()
+  return operationStatusText
+end
+
 AuctionPrices.AuctionHouseUILoaded = AuctionPrices.CreateNotifier()
 AuctionPrices.PriceCheckChanged = AuctionPrices.CreateNotifier()
+AuctionPrices.OperationStatusChanged = AuctionPrices.CreateNotifier()
 
 function AuctionPrices.IsCarriedBag(bagID)
   return bagID >= BACKPACK_CONTAINER and bagID <= NUM_TOTAL_EQUIPPED_BAG_SLOTS
@@ -93,11 +108,44 @@ function AuctionPrices.IsBagItemBound(containerItemInfo)
   return containerItemInfo.isBound or AuctionPrices.ItemLinkIsSoulbound(containerItemInfo.hyperlink)
 end
 
-local function FormatCoinAmount(coinCount, coinIcon, padToTwoDigits)
-  if padToTwoDigits then
-    return string.format("%02d", coinCount) .. coinIcon
+local conjuredByItemID = {}
+
+local function TooltipSaysConjured(itemLink)
+  local tooltipData = C_TooltipInfo.GetHyperlink(itemLink)
+  local lines = tooltipData and tooltipData.lines
+  if not lines then
+    return
   end
-  return coinCount .. coinIcon
+  for _, line in ipairs(lines) do
+    if line.leftText == ITEM_CONJURED then
+      return true
+    end
+  end
+  return false
+end
+
+function AuctionPrices.IsConjuredItem(itemLink)
+  local itemID = itemLink and C_Item.GetItemInfoInstant(itemLink)
+  if not itemID then
+    return false
+  end
+  local conjured = conjuredByItemID[itemID]
+  if conjured ~= nil then
+    return conjured
+  end
+  conjured = TooltipSaysConjured(itemLink)
+  if conjured == nil then
+    return false
+  end
+  conjuredByItemID[itemID] = conjured
+  return conjured
+end
+
+function AuctionPrices.StackCount(stackCount)
+  if not stackCount or stackCount < 1 then
+    return 1
+  end
+  return stackCount
 end
 
 function AuctionPrices.FormatMoney(copperAmount)
@@ -105,14 +153,13 @@ function AuctionPrices.FormatMoney(copperAmount)
   local copper = copperAmount % COPPER_PER_SILVER
   local silver = math.floor(copperAmount / COPPER_PER_SILVER) % SILVER_PER_GOLD
   local gold = math.floor(copperAmount / COPPER_PER_GOLD)
-  local showSilver = gold > 0 or silver > 0
-  local moneyParts = { FormatCoinAmount(copper, COPPER_ICON, showSilver) }
+  local moneyParts = { copper .. COPPER_ICON }
 
-  if showSilver then
-    table.insert(moneyParts, 1, FormatCoinAmount(silver, SILVER_ICON, gold > 0))
+  if gold > 0 or silver > 0 then
+    table.insert(moneyParts, 1, silver .. SILVER_ICON)
   end
   if gold > 0 then
-    table.insert(moneyParts, 1, FormatCoinAmount(gold, GOLD_ICON, false))
+    table.insert(moneyParts, 1, gold .. GOLD_ICON)
   end
   return table.concat(moneyParts, " ")
 end
