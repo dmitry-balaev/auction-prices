@@ -15,6 +15,8 @@ local VENDOR_OUTLINE_OFFSETS = {
 local Sale = AuctionPrices.SellWorth.Sale
 
 local refreshQueued = false
+local vendorIconByButton = setmetatable({}, { __mode = "k" })
+local hookedBagFrames = setmetatable({}, { __mode = "k" })
 
 local function VendorIconSize(button)
   local iconSize = math.floor(button:GetWidth() * VENDOR_ICON_SCALE)
@@ -37,12 +39,12 @@ local function CreateVendorIcon(button)
   local icon = overlay:CreateTexture(nil, "OVERLAY", nil, 1)
   icon:SetAllPoints()
   icon:SetTexture(VENDOR_ICON)
-  button.auctionPricesVendorIcon = overlay
+  vendorIconByButton[button] = overlay
   return overlay
 end
 
 local function ShowVendorIcon(button)
-  local overlay = button.auctionPricesVendorIcon
+  local overlay = vendorIconByButton[button]
   if not overlay then
     if InCombatLockdown() then
       return
@@ -56,8 +58,9 @@ local function ShowVendorIcon(button)
 end
 
 local function HideVendorIcon(button)
-  if button.auctionPricesVendorIcon then
-    button.auctionPricesVendorIcon:Hide()
+  local overlay = vendorIconByButton[button]
+  if overlay then
+    overlay:Hide()
   end
 end
 
@@ -170,10 +173,10 @@ local function QueueRefresh()
 end
 
 local function HookBagFrameOnShow(frame)
-  if frame.auctionPricesShowHooked then
+  if not frame or hookedBagFrames[frame] then
     return
   end
-  frame.auctionPricesShowHooked = true
+  hookedBagFrames[frame] = true
   frame:HookScript("OnShow", QueueRefresh)
 end
 
